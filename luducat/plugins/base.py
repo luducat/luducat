@@ -314,17 +314,16 @@ class Game:
     achievements_total: int | None = None
     achievements_unlocked: int | None = None
 
-    # Licensing status
+    # Status flags. None = not stated: a new entry starts at 0, an existing
+    # one keeps its value. State 0 or 1 only when the store's check ran.
     # 0 = Owned (or shared to others), 1 = Borrowed via Family Sharing
-    family_shared: int = 0
+    family_shared: int | None = None
     # For borrowed games (family_shared=1), the SteamID of the owner
     family_shared_owner: str | None = None
-
-    # Steam status flags
-    # 0 = normal, 1 = marked private on user's Steam profile
-    is_private_app: int = 0
-    # 0 = still listed, 1 = not in public Steam store catalog
-    is_delisted: int = 0
+    # 0 = normal, 1 = marked private on the user's store profile
+    is_private_app: int | None = None
+    # 0 = still listed, 1 = no longer in the store's public catalog
+    is_delisted: int | None = None
 
     # Additional metadata (store-specific, preserved as-is)
     extra_metadata: dict[str, Any] = field(default_factory=dict)
@@ -596,6 +595,12 @@ class AbstractGameStore(ABC):
         """Get a plugin setting value"""
         return self._settings.get(key, default)
 
+    def set_setting(self, key: str, value: Any) -> None:
+        """The plugin manager persists it with the plugin's other settings."""
+        if not isinstance(key, str) or not key:
+            raise ValueError(f"setting key must be a non-empty string, got {key!r}")
+        self._settings[key] = value
+
     def set_local_data_consent(self, consent: bool) -> None:
         """Called by plugin manager to inject privacy consent flag"""
         self._local_data_consent = consent
@@ -822,14 +827,10 @@ class AbstractGameStore(ABC):
         return []
 
     def get_account_identifier(self) -> str | None:
-        """Return a string uniquely identifying the current account.
+        """Return an id the store never changes for the current account, or None.
 
-        Core uses this to detect account changes between syncs and
-        reconcile ownership data (remove stale StoreGame entries).
-        Returns None if account identity cannot be determined.
-
-        Override in subclasses to return a stable account identifier
-        (e.g., Steam64 ID, Epic account name, GOG auth cookie).
+        Core compares it between syncs; a plugin that changes what it returns
+        needs a config migration that forgets the stored value.
         """
         return None
 
@@ -1215,6 +1216,12 @@ class AbstractMetadataProvider(ABC):
     def get_setting(self, key: str, default: Any = None) -> Any:
         """Get a plugin setting value"""
         return self._settings.get(key, default)
+
+    def set_setting(self, key: str, value: Any) -> None:
+        """The plugin manager persists it with the plugin's other settings."""
+        if not isinstance(key, str) or not key:
+            raise ValueError(f"setting key must be a non-empty string, got {key!r}")
+        self._settings[key] = value
 
     def set_local_data_consent(self, consent: bool) -> None:
         """Called by plugin manager to inject privacy consent flag"""
@@ -1626,6 +1633,12 @@ class AbstractPlatformProvider(ABC):
         """Get plugin setting value"""
         return self._settings.get(key, default)
 
+    def set_setting(self, key: str, value: Any) -> None:
+        """The plugin manager persists it with the plugin's other settings."""
+        if not isinstance(key, str) or not key:
+            raise ValueError(f"setting key must be a non-empty string, got {key!r}")
+        self._settings[key] = value
+
     def set_storage(self, storage) -> None:
         """Called by plugin manager to inject PluginStorage instance."""
         self._storage = storage
@@ -1774,7 +1787,7 @@ class AbstractPlatformProvider(ABC):
 
     def _launch_executable(self, config: dict[str, Any]) -> dict[str, Any]:
         """Launch via direct executable"""
-        import subprocess
+        import subprocess  # nosec B404
         import sys
 
         executable = config.get("executable")
@@ -1796,7 +1809,7 @@ class AbstractPlatformProvider(ABC):
 
         try:
             if sys.platform == "win32":
-                process = subprocess.Popen(
+                process = subprocess.Popen(  # nosec B603 - argv from the runner or platform plugin
                     args,
                     cwd=cwd,
                     env=env,
@@ -1805,7 +1818,7 @@ class AbstractPlatformProvider(ABC):
                     creationflags=subprocess.DETACHED_PROCESS,
                 )
             else:
-                process = subprocess.Popen(
+                process = subprocess.Popen(  # nosec B603 - argv from the runner or platform plugin
                     args,
                     cwd=cwd,
                     env=env,
@@ -1950,6 +1963,12 @@ class AbstractRunnerPlugin(ABC):
     def get_setting(self, key: str, default: Any = None) -> Any:
         """Get plugin setting value."""
         return self._settings.get(key, default)
+
+    def set_setting(self, key: str, value: Any) -> None:
+        """The plugin manager persists it with the plugin's other settings."""
+        if not isinstance(key, str) or not key:
+            raise ValueError(f"setting key must be a non-empty string, got {key!r}")
+        self._settings[key] = value
 
     def set_storage(self, storage) -> None:
         """Called by plugin manager to inject PluginStorage instance."""
@@ -2274,7 +2293,7 @@ class AbstractRunnerPlugin(ABC):
 
     def _execute_binary_launch(self, intent: "LaunchIntent") -> "LaunchResult":
         """Launch via direct binary execution with detached process."""
-        import subprocess
+        import subprocess  # nosec B404
         import sys
 
         from luducat.core.runtime_base import LaunchMethod as _LM
@@ -2303,7 +2322,7 @@ class AbstractRunnerPlugin(ABC):
             env.update(intent.environment)
 
         if sys.platform == "win32":
-            process = subprocess.Popen(
+            process = subprocess.Popen(  # nosec B603 - argv from the runner or platform plugin
                 args,
                 cwd=intent.working_directory,
                 env=env,
@@ -2312,7 +2331,7 @@ class AbstractRunnerPlugin(ABC):
                 creationflags=subprocess.DETACHED_PROCESS,
             )
         else:
-            process = subprocess.Popen(
+            process = subprocess.Popen(  # nosec B603 - argv from the runner or platform plugin
                 args,
                 cwd=intent.working_directory,
                 env=env,

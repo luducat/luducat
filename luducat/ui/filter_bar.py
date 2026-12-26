@@ -11,9 +11,18 @@ Contains:
 
 import logging
 from datetime import datetime
+from pathlib import Path
 
 from PySide6.QtCore import QSize, QSortFilterProxyModel, Qt, Signal
-from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QStandardItem, QStandardItemModel
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QColor,
+    QCursor,
+    QIcon,
+    QStandardItem,
+    QStandardItemModel,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -55,6 +64,14 @@ from ..core.plugin_manager import PluginManager
 from ..utils.icons import load_tinted_icon
 
 logger = logging.getLogger(__name__)
+
+_ASSETS_DIR = Path(__file__).parent.parent / "assets"
+
+# Marker comment in a theme's stylesheet -> picture for the random button
+_RANDOM_BUTTON_CATS = (
+    ("gingermax-paws", _ASSETS_DIR / "appicons" / "ginger-max" / "app_icon.svg"),
+    ("christmas-eve-cat", _ASSETS_DIR / "icons" / "santa-cat.svg"),
+)
 
 
 class FilterChip(QPushButton):
@@ -2208,24 +2225,13 @@ class FilterBar(QWidget):
         self._active_years &= set(years)
 
     def _update_dice_icon(self) -> None:
-        """Tint dice SVG icon using the theme's navbar_icon_color.
-
-        When a Ginger Max theme is active, shows the cat app icon instead.
-        """
-        from pathlib import Path
-
-        from PySide6.QtGui import QIcon
-
+        """The theme's cat when its stylesheet carries a marker, else the dice in navbar_icon_color."""
         size = max(18, self.btn_random.height() - 8)
 
-        # Use cat icon when Ginger Max theme is active
         app = QApplication.instance()
-        if app and "gingermax-paws" in (app.styleSheet() or ""):
-            cat_svg = (
-                Path(__file__).parent.parent
-                / "assets" / "appicons" / "ginger-max" / "app_icon.svg"
-            )
-            if cat_svg.exists():
+        stylesheet = (app.styleSheet() or "") if app else ""
+        for marker, cat_svg in _RANDOM_BUTTON_CATS:
+            if marker in stylesheet and cat_svg.exists():
                 icon = QIcon(str(cat_svg))
                 if not icon.isNull():
                     self.btn_random.setIcon(icon)

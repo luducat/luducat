@@ -11,20 +11,24 @@ Rate limit handling:
 The caller (game_service/sync_orchestrator) handles retry, wait, and UI notification.
 """
 
-import time
 import logging
-from typing import Dict, Any, Optional
+import time
+from typing import Any
 
 from luducat.plugins.sdk.json import json
 from luducat.plugins.sdk.network import RequestException, RequestTimeout, Response
 
 from .config import (
-    STEAM_API_KEY, STEAM_API_BASE, STEAM_STORE_API,
-    RETRY_WAIT_SECONDS, REQUEST_TIMEOUT,
-    PROACTIVE_COOLDOWN_REQUESTS, PROACTIVE_COOLDOWN_SECONDS,
     FORBIDDEN_WAIT_SECONDS,
+    PROACTIVE_COOLDOWN_REQUESTS,
+    PROACTIVE_COOLDOWN_SECONDS,
+    REQUEST_TIMEOUT,
+    RETRY_WAIT_SECONDS,
+    STEAM_API_BASE,
+    STEAM_API_KEY,
+    STEAM_STORE_API,
 )
-from .exceptions import RateLimitExceededError, SteamAPIError, AppNotFoundError
+from .exceptions import AppNotFoundError, RateLimitExceededError, SteamAPIError
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +148,7 @@ class SteamAPIClient:
                 reason="403",
             )
 
-    def _make_request(self, url: str, params: Dict[str, Any] = None) -> Dict[str, Any]:
+    def _make_request(self, url: str, params: dict[str, Any] = None) -> dict[str, Any]:
         """Make HTTP request with rate limit protection.
 
         Args:
@@ -175,16 +179,16 @@ class SteamAPIClient:
         except RequestException as e:
             logger.error(f"Request failed: {e}")
             raise SteamAPIError(f"Request failed: {e}") from e
-    
-    def get_app_details(self, appid: int) -> Dict[str, Any]:
+
+    def get_app_details(self, appid: int) -> dict[str, Any]:
         """Get detailed information about a Steam app.
-        
+
         Args:
             appid: Steam application ID
-            
+
         Returns:
             Dictionary containing app details
-            
+
         Raises:
             AppNotFoundError: If app doesn't exist
             SteamAPIError: If API request fails
@@ -195,21 +199,21 @@ class SteamAPIClient:
             'cc': 'us',
             'l': 'english'
         }
-        
+
         logger.info(f"Fetching app details for appid: {appid}")
         data = self._make_request(url, params)
-        
+
         appid_str = str(appid)
         if appid_str not in data:
             raise AppNotFoundError(f"App {appid} not found in API response")
-        
+
         app_data = data[appid_str]
-        
+
         if not app_data.get('success', False):
             raise AppNotFoundError(f"App {appid} not found or unavailable")
-        
+
         return app_data.get('data', {})
-    
+
     def get_app_list(self) -> list:
         """Get list of all Steam apps via IStoreService/GetAppList/v1/.
 
@@ -255,37 +259,37 @@ class SteamAPIClient:
 
         logger.info("Fetched %d apps from Steam catalog", len(all_apps))
         return all_apps
-    
-    def search_app_by_name(self, name: str) -> Optional[int]:
+
+    def search_app_by_name(self, name: str) -> int | None:
         """Search for an app by name.
-        
+
         Args:
             name: Game name to search for
-            
+
         Returns:
             App ID if found, None otherwise
         """
         try:
             apps = self.get_app_list()
             name_lower = name.lower()
-            
+
             # Exact match first
             for app in apps:
                 if app['name'].lower() == name_lower:
                     return app['appid']
-            
+
             # Partial match
             for app in apps:
                 if name_lower in app['name'].lower():
                     return app['appid']
-            
+
             return None
-            
+
         except SteamAPIError as e:
             logger.error(f"Failed to search for app '{name}': {e}")
             return None
-    
-    def resolve_vanity_url(self, vanity_name: str) -> Optional[str]:
+
+    def resolve_vanity_url(self, vanity_name: str) -> str | None:
         """Resolve a Steam vanity URL name to a Steam64 ID.
 
         Uses ISteamUser/ResolveVanityURL endpoint.
@@ -308,29 +312,29 @@ class SteamAPIClient:
             if response.get("success") == 1:
                 steam_id = response.get("steamid")
                 if steam_id:
-                    logger.info(f"Resolved vanity '{vanity_name}' -> {steam_id}")
+                    logger.info("Resolved a vanity name to a Steam ID")
                     return steam_id
             return None
         except RateLimitExceededError:
             raise
         except Exception as e:
-            logger.debug(f"Failed to resolve vanity URL '{vanity_name}': {e}")
+            logger.debug("Failed to resolve a vanity URL: %s", type(e).__name__)
             return None
 
     def close(self):
         """Close the HTTP session."""
         if self._http is not None:
             self._http.close()
-    
+
     def get_store_assets(self, appid: int) -> dict:
         """Get store assets metadata from IStoreBrowseService/GetItems API.
-        
+
         This returns the actual asset filenames and paths used by Steam,
         including old formats (portrait.png) and hash-based paths.
-        
+
         Args:
             appid: Steam application ID
-            
+
         Returns:
             Dictionary with asset information:
             {
@@ -345,22 +349,22 @@ class SteamAPIClient:
                 'community_icon': '{hash}.jpg',
                 ...
             }
-            
+
         Returns empty dict if API call fails.
         """
         import urllib.parse
-        
+
         # Construct API request
         request_data = {
             "ids": [{"appid": appid}],
             "context": {"country_code": "US"},
             "data_request": {"include_assets": True}
         }
-        
+
         # URL-encode the JSON
         input_json = urllib.parse.quote(json.dumps(request_data))
         url = f"https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json={input_json}"
-        
+
         self._pre_request()
 
         try:
@@ -386,16 +390,16 @@ class SteamAPIClient:
         except RequestException as e:
             logger.warning(f"Failed to fetch assets from IStoreBrowseService for app {appid}: {e}")
             return {}
-    
+
     def get_steamspy_data(self, appid: int) -> dict:
         """Get app data from SteamSpy API.
-        
+
         SteamSpy provides review counts and user scores that aren't in the official Steam API.
         No authentication required - it's a public API.
-        
+
         Args:
             appid: Steam application ID
-            
+
         Returns:
             Dictionary with SteamSpy data:
             {
@@ -408,7 +412,7 @@ class SteamAPIClient:
                 'median_forever': 120,
                 ...
             }
-            
+
         Returns empty dict if API call fails.
         """
         url = "https://steamspy.com/api.php"
@@ -416,36 +420,36 @@ class SteamAPIClient:
             'request': 'appdetails',
             'appid': appid
         }
-        
+
         try:
             response = self._http.get(url, params=params, timeout=REQUEST_TIMEOUT)
             response.raise_for_status()
-            
+
             data = response.json()
-            
+
             if data and data.get('appid') == appid:
                 logger.info(f"Retrieved SteamSpy data for app {appid}")
                 return data
             else:
                 logger.warning(f"No SteamSpy data found for app {appid}")
                 return {}
-            
+
         except RequestException as e:
             logger.warning(f"Failed to fetch SteamSpy data for app {appid}: {e}")
             return {}
-    
-    def get_community_icon_hash(self, appid: int) -> Optional[str]:
+
+    def get_community_icon_hash(self, appid: int) -> str | None:
         """Get community icon hash for an app using GetOwnedGames API.
-        
+
         The community icon hash is used to build URLs like:
         https://steamcdn-a.akamaihd.net/steamcommunity/public/images/apps/{appid}/{hash}.jpg
-        
+
         This uses a workaround: GetOwnedGames API returns img_icon_url which contains
         the hash when include_appinfo=1 is set.
-        
+
         Args:
             appid: Steam application ID
-            
+
         Returns:
             Icon hash string (e.g., "69f7ebe2735c366c65c0b33dae00e12dc40edbe4") or None
         """
@@ -453,7 +457,7 @@ class SteamAPIClient:
         # Use a well-known public profile that owns many games
         # SteamID: 76561197960435530 (Robin Walker, Valve employee, public profile)
         steamid = "76561197960435530"
-        
+
         url = f"{STEAM_API_BASE}/IPlayerService/GetOwnedGames/v1/"
         params = {
             'key': self.api_key,
@@ -462,7 +466,7 @@ class SteamAPIClient:
             'appids_filter[0]': appid,
             'format': 'json'
         }
-        
+
         self._pre_request()
 
         try:

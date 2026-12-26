@@ -1,0 +1,11 @@
+# luducat content filter: small marks toward "not at strict"
+#
+# Too small to hide a game alone; they add to other marks.
+#
+# One rule per line: field:value:score
+
+# Gambling
+title:blackjack:+5
+title:casino:+5
+title:gambling:+5
+title:poker:+5

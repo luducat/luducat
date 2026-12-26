@@ -15,7 +15,7 @@ if not hasattr(builtins, "ngettext"):
     builtins.ngettext = lambda singular, plural, n: singular if n == 1 else plural
 
 APP_NAME = "luducat"
-APP_VERSION = "0.8.6"
+APP_VERSION = "0.8.7"
 APP_ID = "com.luducat.luducat"  # Desktop file name / GNOME App ID
 APP_ICON_BASENAME = "app_icon"
 APP_DESCRIPTION = N_("Cross-platform game catalogue browser")
@@ -46,7 +46,7 @@ USER_AGENT_GW = (
 USER_AGENT_BROWSER = USER_AGENT
 
 # Configuration schema version (increment when config structure changes)
-CONFIG_VERSION = 7
+CONFIG_VERSION = 9
 
 # Database schema version (managed by Alembic, but tracked here too)
 DATABASE_VERSION = 1

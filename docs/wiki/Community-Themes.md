@@ -26,6 +26,7 @@ open an issue or pull request.
 |-------|-------------|
 | Azure Horizon | Cool blue gradient |
 | Bookshelf | Textured wood bookshelf |
+| Christmas Eve | Fir green and candle gold with a garland |
 | Cinematic | Dark atmospheric cinema |
 | Fin de Siecle | Art nouveau styling |
 | Gilded Grimoire | Gold and leather |

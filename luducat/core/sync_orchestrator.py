@@ -34,6 +34,23 @@ from .plugin_manager import PluginManager
 
 logger = logging.getLogger(__name__)
 
+# Title of a skeleton created before its name was known; a later fetch that knows the name replaces it.
+PLACEHOLDER_TITLE_PREFIX = "App "
+
+
+def placeholder_title(app_id: str) -> str:
+    return f"{PLACEHOLDER_TITLE_PREFIX}{app_id}"
+
+
+def _checked_ids(plugin, attribute: str) -> set | None:
+    """The ids a store's check found this sync, or None when it did not run.
+
+    Plugins keep the result as an attribute. Anything but a set counts as
+    not checked: absent, None, or the auto-attribute of a mock.
+    """
+    value = getattr(plugin, attribute, None)
+    return value if isinstance(value, set) else None
+
 
 def _build_progressive_entry(
     game_uuid: str, game: PluginGame, store_name: str,
@@ -93,6 +110,8 @@ class SyncOrchestrator:
         self._reconcile_stale_fn: Callable | None = None
         self._save_account_id_fn: Callable | None = None
         self._update_status_flags_fn: Callable | None = None
+        self._get_placeholder_title_ids_fn: Callable | None = None
+        self._name_placeholder_titles_fn: Callable | None = None
 
     def set_game_service_callbacks(
         self,
@@ -104,6 +123,8 @@ class SyncOrchestrator:
         reconcile_stale: Callable | None = None,
         save_account_id: Callable | None = None,
         update_status_flags: Callable | None = None,
+        get_placeholder_title_ids: Callable | None = None,
+        name_placeholder_titles: Callable | None = None,
     ) -> None:
         """Inject callbacks to GameService methods that stay on GameService.
 
@@ -116,6 +137,8 @@ class SyncOrchestrator:
             reconcile_stale: GameService.reconcile_stale_games
             save_account_id: GameService._save_last_account_id
             update_status_flags: GameService.update_status_flags
+            get_placeholder_title_ids: GameService.get_placeholder_title_ids
+            name_placeholder_titles: GameService.name_placeholder_titles
         """
         self._save_plugin_game_fn = save_plugin_game
         self._get_synced_app_ids_fn = get_synced_app_ids
@@ -125,6 +148,8 @@ class SyncOrchestrator:
         self._reconcile_stale_fn = reconcile_stale
         self._save_account_id_fn = save_account_id
         self._update_status_flags_fn = update_status_flags
+        self._get_placeholder_title_ids_fn = get_placeholder_title_ids
+        self._name_placeholder_titles_fn = name_placeholder_titles
 
     def build_sync_jobs(
         self,
@@ -278,15 +303,18 @@ class SyncOrchestrator:
         )
 
         # --- Stale game removal (same account, games no longer owned) ---
+        # A cancelled fetch returns what it had so far, not the owned set: removing
+        # against it took 5,433 owned Steam games on 2026-12-24.
+        fetch_cancelled = bool(cancel_check and cancel_check())
         # Strict `is True`: the attribute is optional and untyped across
         # plugins (and MagicMock auto-attrs are truthy).
-        ownership_incomplete = (
+        ownership_incomplete = fetch_cancelled or (
             getattr(plugin, "_ownership_signal_incomplete", False) is True
         )
         if all_ids and self._reconcile_stale_fn and ownership_incomplete:
             logger.info(
-                "%s: ownership signal incomplete, skipping stale removal",
-                store_name,
+                "%s: %s, skipping stale removal", store_name,
+                "fetch cancelled" if fetch_cancelled else "ownership signal incomplete",
             )
         if all_ids and self._reconcile_stale_fn and not ownership_incomplete:
             synced_ids = (
@@ -294,6 +322,13 @@ class SyncOrchestrator:
                 if self._get_synced_app_ids_fn else set()
             )
             stale_ids = synced_ids - set(all_ids)
+            # What the account itself lists as owned is never stale, whatever else the fetch
+            # missed: a failed type lookup made owned Steam games look removed (2026-12-25).
+            account_owned = _checked_ids(plugin, "_account_owned_ids")
+            if account_owned is not None and stale_ids & account_owned:
+                logger.info("%s: %d games missing from the fetch are owned by the account, kept",
+                            store_name, len(stale_ids & account_owned))
+                stale_ids = stale_ids - account_owned
             if stale_ids:
                 # If catalog data is available, games that vanished from
                 # the owned list AND aren't in the catalog are probably
@@ -305,14 +340,20 @@ class SyncOrchestrator:
                         if sid not in catalog_ids
                     }
                     if vanished:
-                        delisted_ids = getattr(plugin, "_delisted_app_ids", set())
-                        plugin._delisted_app_ids = delisted_ids | vanished
                         stale_ids = stale_ids - vanished
-                        logger.info(
-                            "%s: %d stale games not in catalog, "
-                            "flagging as delisted instead of removing",
-                            store_name, len(vanished),
-                        )
+                        delisted_ids = _checked_ids(plugin, "_delisted_app_ids")
+                        if delisted_ids is None:
+                            logger.info(
+                                "%s: %d stale games not in catalog, kept",
+                                store_name, len(vanished),
+                            )
+                        else:
+                            plugin._delisted_app_ids = delisted_ids | vanished
+                            logger.info(
+                                "%s: %d stale games not in catalog, "
+                                "flagging as delisted instead of removing",
+                                store_name, len(vanished),
+                            )
 
                 if stale_ids:
                     removed = self._reconcile_stale_fn(store_name, stale_ids)
@@ -323,10 +364,14 @@ class SyncOrchestrator:
                         )
 
         # --- Update status flags (private/delisted) on existing games ---
-        private_ids = getattr(plugin, "_private_app_ids", set())
-        delisted_ids = getattr(plugin, "_delisted_app_ids", set())
-        if (private_ids or delisted_ids) and self._update_status_flags_fn:
+        private_ids = _checked_ids(plugin, "_private_app_ids")
+        delisted_ids = _checked_ids(plugin, "_delisted_app_ids")
+        if self._update_status_flags_fn and (
+            private_ids is not None or delisted_ids is not None
+        ):
             self._update_status_flags_fn(store_name, private_ids, delisted_ids)
+
+        self._name_placeholder_titles(plugin, store_name)
 
         # Save current account identifier
         if current_account and self._save_account_id_fn:
@@ -367,6 +412,30 @@ class SyncOrchestrator:
             msg += f", {len(refetch_ids)} refetch"
         logger.info(msg)
         return all_ids, new_ids, discovered_ids, refetch_ids
+
+    def _name_placeholder_titles(self, plugin, store_name: str) -> None:
+        """Name the skeletons still titled "App <id>", from the plugin DB first, then the gap-filler names."""
+        if not (self._get_placeholder_title_ids_fn and self._name_placeholder_titles_fn):
+            return
+        app_ids = self._get_placeholder_title_ids_fn(store_name)
+        if not app_ids:
+            return
+        found: dict = {}
+        try:
+            bulk = plugin.get_games_metadata_bulk(sorted(app_ids))
+            found = {a: m.get("title") for a, m in bulk.items() if isinstance(m, dict)}
+            missing = [a for a in sorted(app_ids) if not found.get(a)]
+            if missing and hasattr(plugin, "get_gap_filler_names"):
+                found.update(plugin.get_gap_filler_names(missing))
+        except Exception as e:  # a plugin lookup must not fail the fetch it follows
+            logger.warning("%s: names for placeholder titles not looked up: %s", store_name, e)
+        names = {}
+        for app_id, name in found.items():
+            if app_id in app_ids and isinstance(name, str) and name.strip():
+                if name.strip() != placeholder_title(app_id):
+                    names[app_id] = name.strip()
+        if names:
+            self._name_placeholder_titles_fn(store_name, names)
 
     def create_skeleton_games(
         self,
@@ -420,11 +489,19 @@ class SyncOrchestrator:
         batch = []
         BATCH_SIZE = 10
 
+        # Set on insert: the flag update after the fetch runs before these rows exist
+        private_ids = _checked_ids(plugin, "_private_app_ids")
+        delisted_ids = _checked_ids(plugin, "_delisted_app_ids")
+        shared = getattr(plugin, "_family_shared_apps", None)
+        if not isinstance(shared, dict):
+            shared = {}
+
         for idx, (app_id, meta) in enumerate(bulk_meta.items(), 1):
             if cancel_check and cancel_check():
                 break
 
-            title = meta.get("title") or f"App {app_id}"
+            aid = str(app_id)
+            title = meta.get("title") or placeholder_title(app_id)
 
             # Build launch URL from store page URL helper
             launch_url = ""
@@ -447,6 +524,11 @@ class SyncOrchestrator:
                 publishers=meta.get("publishers", []),
                 genres=meta.get("genres", []),
                 screenshots=meta.get("screenshots", []),
+                # Only what the store's checks found; the rest stays unstated
+                family_shared=1 if aid in shared else None,
+                family_shared_owner=shared.get(aid),
+                is_private_app=None if private_ids is None else int(aid in private_ids),
+                is_delisted=None if delisted_ids is None else int(aid in delisted_ids),
             )
 
             if self._save_plugin_game_fn:

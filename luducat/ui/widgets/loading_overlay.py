@@ -9,17 +9,16 @@ window movement and resize during loading.
 """
 
 import logging
-from typing import Optional
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QPainter, QPainterPath
 from PySide6.QtWidgets import (
     QApplication,
     QLabel,
-    QProgressBar,
     QVBoxLayout,
     QWidget,
 )
+
+from ..sync_widget import StripedProgressBar
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +43,7 @@ class LoadingOverlay(QWidget):
         overlay.hide_loading()
     """
 
-    def __init__(self, parent: Optional[QWidget] = None):
+    def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
 
         # Make overlay fill parent and stay on top
@@ -88,11 +87,9 @@ class LoadingOverlay(QWidget):
         self._status_label.setWordWrap(True)
         container_layout.addWidget(self._status_label)
 
-        # Progress bar (determinate mode with phase-based progress)
-        # Structural styling is inline to keep the slim borderless look
-        # across all themes; chunk COLOR is left to the theme QSS so
-        # themes like Windows 7 can use their own accent (green).
-        self._progress = QProgressBar()
+        # The inline background keeps the slim bar flat in every theme; the fill takes the theme's
+        # Highlight color (Windows 7 keeps its green).
+        self._progress = StripedProgressBar()
         self._progress.setObjectName("loadingProgress")
         self._progress.setRange(0, 100)
         self._progress.setValue(0)
@@ -100,8 +97,6 @@ class LoadingOverlay(QWidget):
         self._progress.setFixedHeight(6)
         self._progress.setStyleSheet("""
             QProgressBar {
-                border: none;
-                border-radius: 3px;
                 background-color: palette(mid);
             }
         """)

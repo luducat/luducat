@@ -1,0 +1,174 @@
+# luducat content filter: publishers and developers as hints for the
+# sexual-content score
+#
+# A hint never decides alone: together, publisher and developer rules add
+# at most +30 to a game and take off at most 20.
+#
+# One rule per line: field:value:score
+# Names are compared without "Inc.", "LLC", "GmbH" and the like.
+
+publisher:eroge japan:+20
+publisher:eek games:+20
+publisher:dr pinkcake:+20
+publisher:d-dub software:+20
+publisher:nutaku:+20
+developer:nutaku:+30
+developer:undergrad steve:+20
+publisher:shiravune:+15
+publisher:playmeow games:+10
+publisher:qureate:+10
+publisher:vinovella games:+20
+developer:ir studio:+29
+developer:kotovodk studio:+29
+publisher:ir studio:+29
+publisher:kotovodk studio:+29
+developer:owlyboi:+28
+publisher:mango party:+28
+publisher:owlyboi:+28
+publisher:wasabi entertainment:+28
+developer:hentai panda:+27
+publisher:acg creator:+27
+publisher:denpasoft:+27
+publisher:hentai panda:+27
+publisher:mango party news:+27
+publisher:playmeow news:+27
+publisher:playmeow:+27
+developer:430games:+26
+developer:cggtgroup:+26
+publisher:072 news:+26
+publisher:072 project:+26
+publisher:430games:+26
+publisher:cggtgroup:+26
+publisher:cherry kiss:+26
+publisher:top hat studios:+20
+publisher:top hat studios inc:+20
+publisher:manga gamer:+10
+publisher:winged cloud:+5
+publisher:kagura games:+15
+publisher:cherry kiss games:+26
+publisher:critical bliss:+26
+publisher:shady corner games:+26
+developer:kawaii hentai:+25
+developer:norn:+25
+developer:toffer team:+25
+developer:towndarktales:+25
+developer:waffle:+25
+publisher:kawaii hentai:+25
+publisher:tinyhat studios:+25
+publisher:towndarktales:+25
+developer:boom team:+24
+developer:cartoon game:+24
+publisher:boom team:+24
+publisher:cartoon game:+24
+developer:nikukyu:+23
+publisher:nsfw18 games:+23
+developer:artoonu:+22
+developer:bananaking:+22
+developer:belgerum:+22
+developer:pirates of the digital sea:+22
+publisher:artoonu:+22
+publisher:hentai room:+22
+publisher:inceton games:+22
+publisher:pirates of the digital sea:+22
+developer:7dots:+21
+developer:hentai room:+21
+developer:inceton games:+21
+developer:neko climax studios:+21
+developer:shady corner games:+21
+publisher:artlink:+21
+publisher:belgerum:+21
+publisher:lewdloco:+21
+publisher:neko climax studios:+21
+publisher:nutaku publishing:+21
+developer:candylight studio:+20
+developer:cyber keks:+20
+developer:debonosu works:+20
+developer:dharker studios:+10
+developer:enygmage:+20
+developer:imel inc.:+20
+developer:octo games:+20
+developer:sloth gamer:+20
+publisher:alice publication:+20
+publisher:candylight studio:+20
+publisher:cyber keks:+20
+publisher:dharker studios:+20
+publisher:enygmage:+20
+publisher:eternal alice media:+20
+publisher:momentum games:+20
+publisher:octo games:+20
+publisher:tophouse publishing:+20
+developer:al studio:+18
+developer:catbellunion:+18
+developer:circle j:+18
+developer:deepglugs:+18
+developer:harddeer:+18
+developer:kanoe:+18
+developer:l7team:+18
+developer:larsmidnatt:+18
+developer:moegame:+18
+developer:momentum games:+18
+developer:novel:+18
+developer:opt studio:+18
+developer:push! soft:+18
+developer:runiccodes:+18
+developer:sexy dev!:+18
+developer:shmoops games:+18
+developer:taboo tales:+18
+developer:tophouse studio:+18
+developer:vinovella games:+18
+developer:vittorio giorgi (sbargisoft):+18
+developer:zloy krot studio:+18
+developer:zylyx:+18
+publisher:catbellunion:+18
+publisher:deepglugs:+18
+publisher:hide games:+18
+publisher:hyperstar group:+18
+publisher:l7team:+18
+publisher:lesson of passion:+18
+publisher:lewd formosa:+18
+publisher:lewdonymous:+18
+publisher:novel:+18
+publisher:opt studio:+18
+publisher:push publication:+18
+publisher:runiccodes:+18
+publisher:sexy dev!:+18
+publisher:shmoops games:+18
+publisher:taboo tales:+18
+publisher:vittorio giorgi (sbargisoft):+18
+publisher:witching hour entertainment llc:+18
+developer:np:+17
+developer:pixelgreeds:+17
+developer:romantic room:+17
+publisher:dieselmine:+17
+publisher:mature games:+17
+publisher:np:+17
+publisher:pixelgreeds:+17
+publisher:romantic room:+17
+developer:mature games:+15
+publisher:tora creatives:+15
+developer:axyos games:+13
+publisher:7dots:+13
+publisher:axyos games:+13
+publisher:shinyuden:+13
+developer:andrealphus games:+12
+developer:galart:+12
+developer:inverse game:+12
+developer:konnichiwa games:+12
+developer:moonstone:+12
+developer:movie games lunarium:+12
+developer:qureate:+12
+developer:zai studio:+12
+publisher:fakku:+12
+publisher:happy max:+12
+publisher:inverse game:+12
+publisher:konnichiwa games:+12
+publisher:lil hentai games:+12
+publisher:qureate:+12
+publisher:zai studio:+12
+developer:girlgames:+11
+publisher:girlgames:+11
+developer:dieselmine:+10
+developer:lil hentai games:+10
+developer:onecoin:+10
+developer:seacoxx:+10
+publisher:happygames:+10

@@ -38,19 +38,31 @@ Usage:
 
 import logging
 import platform
-import subprocess
+import shutil
+import subprocess  # nosec B404
 from pathlib import Path
-from typing import Any, Dict, List, Optional, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Optional
 
+from .launch_route import (
+    KIND_RUNNER,
+    SOURCE_COMPATIBLE_PLATFORM,
+    SOURCE_NONE,
+    SOURCE_PER_GAME,
+    SOURCE_STORE_RUNNER,
+    LaunchRoute,
+    PlatformCandidate,
+    RunnerCandidate,
+    resolve_route,
+)
 from .runtime_base import (
-    PlatformType,
-    PlatformInfo,
-    PlatformProviderBase,
-    RunnerLauncherInfo,
     LaunchConfig,
     LaunchIntent,
-    LaunchResult,
     LaunchMethod,
+    LaunchResult,
+    PlatformInfo,
+    PlatformProviderBase,
+    PlatformType,
+    RunnerLauncherInfo,
 )
 
 if TYPE_CHECKING:
@@ -71,26 +83,29 @@ def check_process_running(process_name: str) -> bool:
     Returns False on any error (missing tools, timeout, etc.).
     """
     system = platform.system()
+    tool = {"Linux": "pgrep", "Darwin": "pgrep", "Windows": "tasklist"}.get(system)
+    tool_path = shutil.which(tool) if tool else None
+    if not tool_path:
+        logger.debug("Process check for '%s' skipped: no %s on %s", process_name, tool, system)
+        return False
     try:
-        if system in ("Linux", "Darwin"):
-            result = subprocess.run(
-                ["pgrep", "-x", process_name],
-                capture_output=True,
-                timeout=_PROCESS_CHECK_TIMEOUT,
-            )
-            return result.returncode == 0
-        elif system == "Windows":
-            result = subprocess.run(
-                ["tasklist", "/FI", f"IMAGENAME eq {process_name}.exe", "/NH"],
+        if system == "Windows":
+            result = subprocess.run(  # nosec B603
+                [tool_path, "/FI", f"IMAGENAME eq {process_name}.exe", "/NH"],
                 capture_output=True,
                 text=True,
                 timeout=_PROCESS_CHECK_TIMEOUT,
             )
             return process_name.lower() in result.stdout.lower()
-    except (FileNotFoundError, subprocess.TimeoutExpired, OSError) as e:
+        result = subprocess.run(  # nosec B603
+            [tool_path, "-x", process_name],
+            capture_output=True,
+            timeout=_PROCESS_CHECK_TIMEOUT,
+        )
+        return result.returncode == 0
+    except (subprocess.TimeoutExpired, OSError) as e:
         logger.debug("Process check for '%s' failed: %s", process_name, e)
     return False
-
 
 class RuntimeManager:
     """Coordinates platform providers for game execution
@@ -104,24 +119,24 @@ class RuntimeManager:
 
     def __init__(self):
         """Initialize runtime manager"""
-        self._config: Optional["Config"] = None
-        self._plugin_manager: Optional["PluginManager"] = None
+        self._config: Config | None = None
+        self._plugin_manager: PluginManager | None = None
         self._database = None
         self._game_service = None
 
         # Registered providers by type
-        self._providers: Dict[PlatformType, List[PlatformProviderBase]] = {}
+        self._providers: dict[PlatformType, list[PlatformProviderBase]] = {}
 
         # Cached platform info
-        self._platforms: Dict[str, PlatformInfo] = {}  # platform_id -> PlatformInfo
-        self._default_platforms: Dict[PlatformType, str] = {}  # type -> platform_id
+        self._platforms: dict[str, PlatformInfo] = {}
+        self._default_platforms: dict[PlatformType, str] = {}
 
         # Runner plugins
-        self._runners: Dict[str, "AbstractRunnerPlugin"] = {}  # runner_name -> plugin
-        self._available_runners: Dict[str, RunnerLauncherInfo] = {}  # runner_name -> info
+        self._runners: dict[str, AbstractRunnerPlugin] = {}
+        self._available_runners: dict[str, RunnerLauncherInfo] = {}
 
         # Game-platform/runner assignments (game_id -> platform_id or "runner/<name>")
-        self._assignments: Dict[str, str] = {}
+        self._assignments: dict[str, str] = {}
 
         self._initialized = False
 
@@ -207,7 +222,7 @@ class RuntimeManager:
             from luducat.plugins.base import PluginType
             platform_plugins = self._plugin_manager.get_plugins_by_type(PluginType.PLATFORM)
 
-            for plugin_name, plugin in platform_plugins.items():
+            for plugin in platform_plugins.values():
                 provider = plugin.get_platform_provider()
                 if provider:
                     self.register_provider(provider)
@@ -256,63 +271,13 @@ class RuntimeManager:
             len(self._available_runners), len(self._runners),
         )
 
-    def _select_runner(
-        self,
-        store_name: str,
-        app_id: str,
-    ) -> Optional["AbstractRunnerPlugin"]:
-        """Select the best runner plugin for a game.
-
-        Filters by: supported_stores, availability, can_launch_game.
-        Sorts by get_launcher_priority() descending.
-
-        Args:
-            store_name: Store plugin name (e.g. "steam", "gog", "epic")
-            app_id: Store-specific app ID
-
-        Returns:
-            Best matching runner plugin, or None
-        """
-        candidates = []
-
-        for runner_name, runner in self._runners.items():
-            # Must be detected/available
-            if runner_name not in self._available_runners:
-                continue
-
-            # Must support this store
-            if store_name not in runner.supported_stores:
-                continue
-
-            # Deeper validation
-            try:
-                if not runner.can_launch_game(store_name, app_id):
-                    continue
-            except Exception:
-                continue
-
-            priority = runner.get_launcher_priority()
-            candidates.append((priority, runner_name, runner))
-
-        if not candidates:
-            return None
-
-        # Sort by priority descending, then name for stability
-        candidates.sort(key=lambda x: (-x[0], x[1]))
-        selected = candidates[0]
-        logger.debug(
-            "Selected runner for %s/%s: %s (priority %d)",
-            store_name, app_id, selected[1], selected[0],
-        )
-        return selected[2]
-
     def _launch_via_runner(
         self,
         runner: "AbstractRunnerPlugin",
         store_name: str,
         app_id: str,
         game_id: str,
-        _visited: Optional[set] = None,
+        _visited: set | None = None,
         **kwargs,
     ) -> LaunchResult:
         """Build intent and execute launch via a runner plugin.
@@ -516,7 +481,7 @@ class RuntimeManager:
         self._default_platforms.clear()
 
         for platform_type, providers in self._providers.items():
-            type_platforms: List[PlatformInfo] = []
+            type_platforms: list[PlatformInfo] = []
 
             for provider in providers:
                 try:
@@ -550,7 +515,7 @@ class RuntimeManager:
         self,
         platform_data: Any,
         platform_type: PlatformType
-    ) -> Optional[PlatformInfo]:
+    ) -> PlatformInfo | None:
         """Convert platform data to PlatformInfo if needed
 
         Handles both PlatformInfo objects and dicts from plugin providers.
@@ -619,7 +584,7 @@ class RuntimeManager:
         config_data: Any,
         platform: PlatformInfo,
         game_id: str
-    ) -> Optional[LaunchConfig]:
+    ) -> LaunchConfig | None:
         """Convert launch config data to LaunchConfig if needed
 
         Handles both LaunchConfig objects and dicts from plugin providers.
@@ -760,7 +725,7 @@ class RuntimeManager:
             LaunchResult with runner subprocess PID
         """
         import json
-        import subprocess
+        import subprocess  # nosec B404
         import sys
 
         # Determine store_name from config metadata
@@ -788,14 +753,16 @@ class RuntimeManager:
 
         try:
             if sys.platform == "win32":
-                process = subprocess.Popen(
+                # argv comes from the launch config, never through a shell
+                process = subprocess.Popen(  # nosec B603
                     runner_cmd,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     creationflags=subprocess.DETACHED_PROCESS,
                 )
             else:
-                process = subprocess.Popen(
+                # argv comes from the launch config, never through a shell
+                process = subprocess.Popen(  # nosec B603
                     runner_cmd,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
@@ -879,7 +846,7 @@ class RuntimeManager:
 
     def _launch_executable(self, config: LaunchConfig) -> LaunchResult:
         """Launch via direct executable"""
-        import subprocess
+        import subprocess  # nosec B404
         import sys
 
         if not config.executable or not config.executable.exists():
@@ -903,7 +870,8 @@ class RuntimeManager:
 
             # Launch detached process
             if sys.platform == "win32":
-                process = subprocess.Popen(
+                # argv comes from the launch config, never through a shell
+                process = subprocess.Popen(  # nosec B603
                     args,
                     cwd=config.working_directory,
                     env=env,
@@ -912,7 +880,8 @@ class RuntimeManager:
                     creationflags=subprocess.DETACHED_PROCESS,
                 )
             else:
-                process = subprocess.Popen(
+                # argv comes from the launch config, never through a shell
+                process = subprocess.Popen(  # nosec B603
                     args,
                     cwd=config.working_directory,
                     env=env,
@@ -950,8 +919,8 @@ class RuntimeManager:
 
     def get_available_platforms(
         self,
-        platform_type: Optional[PlatformType] = None
-    ) -> List[PlatformInfo]:
+        platform_type: PlatformType | None = None
+    ) -> list[PlatformInfo]:
         """Get list of available platforms
 
         Args:
@@ -967,7 +936,7 @@ class RuntimeManager:
             ]
         return list(self._platforms.values())
 
-    def get_platform(self, platform_id: str) -> Optional[PlatformInfo]:
+    def get_platform(self, platform_id: str) -> PlatformInfo | None:
         """Get platform by ID
 
         Args:
@@ -978,7 +947,7 @@ class RuntimeManager:
         """
         return self._platforms.get(platform_id)
 
-    def get_default_platform(self, platform_type: PlatformType) -> Optional[PlatformInfo]:
+    def get_default_platform(self, platform_type: PlatformType) -> PlatformInfo | None:
         """Get default platform for a type
 
         Args:
@@ -1017,7 +986,7 @@ class RuntimeManager:
         logger.info(f"Set default platform: {platform_id}")
         return True
 
-    def get_assigned_platform(self, game_id: str) -> Optional[PlatformInfo]:
+    def get_assigned_platform(self, game_id: str) -> PlatformInfo | None:
         """Get platform assigned to a game
 
         Args:
@@ -1051,7 +1020,7 @@ class RuntimeManager:
         # TODO: Persist to database
         return True
 
-    def get_compatible_platforms(self, game: "Game") -> List[PlatformInfo]:
+    def get_compatible_platforms(self, game: "Game") -> list[PlatformInfo]:
         """Get platforms that can run a game
 
         Args:
@@ -1080,7 +1049,7 @@ class RuntimeManager:
 
         return compatible
 
-    def select_platform_for_game(self, game: "Game") -> Optional[PlatformInfo]:
+    def select_platform_for_game(self, game: "Game") -> PlatformInfo | None:
         """Select best platform for a game
 
         Selection order:
@@ -1113,7 +1082,7 @@ class RuntimeManager:
 
         return None
 
-    def get_provider_for_platform(self, platform: PlatformInfo) -> Optional[PlatformProviderBase]:
+    def get_provider_for_platform(self, platform: PlatformInfo) -> PlatformProviderBase | None:
         """Get the provider that handles a platform
 
         Args:
@@ -1125,11 +1094,74 @@ class RuntimeManager:
         providers = self._providers.get(platform.platform_type, [])
         return providers[0] if providers else None
 
+    def route_for(
+        self,
+        game_id: str,
+        store_name: str,
+        app_id: str,
+        game: "Game | None" = None,
+        *,
+        per_game_only: bool = False,
+    ) -> LaunchRoute:
+        """Without `game` no platform is checked, so a game with neither its own route nor a store
+        runner comes out as none; `per_game_only` stops after the game's own route."""
+        config = self._get_per_game_launch_config(game_id)
+        # Asking runners (Galaxy opens its database) and detecting platforms (Wine prefix scan,
+        # cached until restart) happen only when the cheaper steps give no route.
+        route = resolve_route(config, store_name, app_id,
+                              self._runner_candidates(store_name, app_id, probe=False),
+                              self._platform_candidates([]))
+        if route.source == SOURCE_PER_GAME or per_game_only:
+            return route
+        runners = self._runner_candidates(store_name, app_id, probe=True)
+        route = resolve_route(config, store_name, app_id, runners, self._platform_candidates([]))
+        if route.source != SOURCE_NONE or game is None:
+            return route
+        return resolve_route(config, store_name, app_id, runners,
+                             self._platform_candidates(self.get_compatible_platforms(game)))
+
+    def _runner_candidates(self, store_name: str, app_id: str, *, probe: bool) -> list[RunnerCandidate]:
+        runners = []
+        for name, runner in self._runners.items():
+            available = name in self._available_runners
+            can_launch = False
+            priority = 0
+            if probe and available and store_name in runner.supported_stores:
+                try:
+                    can_launch = bool(store_name and app_id and runner.can_launch_game(store_name, app_id))
+                    priority = runner.get_launcher_priority()
+                except Exception as e:
+                    logger.warning(
+                        "Runner %s failed can_launch_game for %s/%s, skipped: %s",
+                        name, store_name, app_id, e,
+                    )
+                    can_launch = False
+            runners.append(RunnerCandidate(
+                name=name,
+                display=getattr(runner, "display_name", "") or name.capitalize(),
+                stores=frozenset(runner.supported_stores),
+                available=available, can_launch=can_launch, priority=priority,
+            ))
+        return runners
+
+    def _platform_candidates(self, compatible: list[PlatformInfo]) -> list[PlatformCandidate]:
+        # Compatible ones first, in get_compatible_platforms' order: with no default among them,
+        # launch_game has always taken the first.
+        compatible_ids = {p.platform_id for p in compatible}
+        rest = (p for p in self._platforms.values() if p.platform_id not in compatible_ids)
+        return [
+            PlatformCandidate(
+                platform_id=p.platform_id, display=p.name, is_default=p.is_default,
+                compatible=p.platform_id in compatible_ids,
+            )
+            for p in [*compatible, *rest]
+        ]
+
     async def launch_game(
         self,
         game: "Game",
-        platform_id: Optional[str] = None,
-        runner_name: Optional[str] = None,
+        platform_id: str | None = None,
+        runner_name: str | None = None,
         **kwargs
     ) -> LaunchResult:
         """Launch a game using three-tier selection.
@@ -1148,6 +1180,8 @@ class RuntimeManager:
         Returns:
             LaunchResult with success status
         """
+        runner_name = runner_name or None
+        platform_id = platform_id or None
         game_id = str(game.id) if hasattr(game, 'id') else getattr(game, 'store_app_id', 'unknown')
         store_name = getattr(game, 'store_name', None) or ''
         app_id = getattr(game, 'store_app_id', None) or ''
@@ -1157,27 +1191,39 @@ class RuntimeManager:
         if store_app_ids:
             kwargs["_store_app_ids"] = store_app_ids
 
-        # --- Tier 0: Per-game launch config from database ---
-        if not runner_name and not platform_id:
-            per_game_config = self._get_per_game_launch_config(game_id)
-            if per_game_config:
-                cfg_runner = per_game_config.get("runner")
-                cfg_platform = per_game_config.get("platform")
-                if cfg_runner:
-                    runner_name = cfg_runner
-                    logger.debug(
-                        "Per-game config: using runner '%s' for %s",
-                        cfg_runner, game_id[:8],
-                    )
-                elif cfg_platform:
-                    platform_id = cfg_platform
-                    logger.debug(
-                        "Per-game config: using platform '%s' for %s",
-                        cfg_platform, game_id[:8],
-                    )
+        # --- The game's route, unless the caller named one (route_for) ---
+        if runner_name is None and platform_id is None:
+            route = self.route_for(game_id, store_name, app_id, game)
+            logger.debug(
+                "Route for %s: %s '%s' (%s)", game_id[:8], route.kind, route.name, route.source,
+            )
+            if route.source == SOURCE_PER_GAME:
+                # The explicit branches below give the per-game route its errors.
+                if route.kind == KIND_RUNNER:
+                    runner_name = route.name
+                else:
+                    platform_id = route.name
+            elif route.source == SOURCE_STORE_RUNNER:
+                return self._launch_via_runner(
+                    self._runners[route.name], store_name, app_id, game_id, **kwargs
+                )
+            elif route.source == SOURCE_COMPATIBLE_PLATFORM:
+                return await self._launch_via_platform(
+                    game, self._platforms[route.name], game_id, **kwargs
+                )
+            else:
+                return LaunchResult(
+                    success=False,
+                    platform_id="none",
+                    game_id=game_id,
+                    error_message=(
+                        f"No launch method available for {store_name}/{app_id}. "
+                        "Install a compatible launcher (Heroic, Steam, etc.)."
+                    ),
+                )
 
         # --- Tier 1: Explicit runner assignment ---
-        if runner_name:
+        if runner_name is not None:
             runner = self._runners.get(runner_name)
             if not runner:
                 return LaunchResult(
@@ -1189,7 +1235,7 @@ class RuntimeManager:
             return self._launch_via_runner(runner, store_name, app_id, game_id, **kwargs)
 
         # --- Tier 1: Explicit platform assignment ---
-        if platform_id:
+        if platform_id is not None:
             # Check if it's a runner reference (runner/<name>)
             if platform_id.startswith("runner/"):
                 rname = platform_id[7:]
@@ -1213,31 +1259,7 @@ class RuntimeManager:
                 )
             return await self._launch_via_platform(game, platform, game_id, **kwargs)
 
-        # --- Tier 2: Compatible runner (highest priority for store) ---
-        if store_name and app_id:
-            runner = self._select_runner(store_name, app_id)
-            if runner:
-                return self._launch_via_runner(runner, store_name, app_id, game_id, **kwargs)
-
-        # --- Tier 3: Compatible platform ---
-        compatible = self.get_compatible_platforms(game)
-        if compatible:
-            # Prefer default of compatible type
-            platform = next(
-                (r for r in compatible if r.is_default),
-                compatible[0],
-            )
-            return await self._launch_via_platform(game, platform, game_id, **kwargs)
-
-        return LaunchResult(
-            success=False,
-            platform_id="none",
-            game_id=game_id,
-            error_message=(
-                f"No launch method available for {store_name}/{app_id}. "
-                "Install a compatible launcher (Heroic, Steam, etc.)."
-            ),
-        )
+        raise AssertionError("unreachable: every route returned above")
 
     async def _launch_via_platform(
         self,
@@ -1260,8 +1282,8 @@ class RuntimeManager:
         if "launch_config" not in kwargs and self._game_service:
             try:
                 kwargs["launch_config"] = self._game_service.get_launch_config(game_id)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("Per-game launch config for %s not loaded: %s", game_id, e)
 
         try:
             config_data = provider.create_launch_config(game, platform, **kwargs)
@@ -1319,7 +1341,7 @@ class RuntimeManager:
     def _build_url_scheme_fallback(
         launcher_info: RunnerLauncherInfo,
         original_intent: LaunchIntent,
-    ) -> Optional[LaunchIntent]:
+    ) -> LaunchIntent | None:
         """Build an EXECUTABLE fallback intent from a failed URL_SCHEME.
 
         When QDesktopServices.openUrl() fails (URI handler not registered),
@@ -1396,7 +1418,7 @@ class RuntimeManager:
         if user_env:
             intent.environment.update(user_env)
 
-    def _get_per_game_launch_config(self, game_id: str) -> Optional[Dict[str, Any]]:
+    def _get_per_game_launch_config(self, game_id: str) -> dict[str, Any] | None:
         """Read per-game launch config from UserGameData.
 
         Returns:
@@ -1426,7 +1448,7 @@ class RuntimeManager:
 
     # === RUNNER QUERY METHODS ===
 
-    def get_available_runners(self) -> Dict[str, RunnerLauncherInfo]:
+    def get_available_runners(self) -> dict[str, RunnerLauncherInfo]:
         """Get all detected/available runner launchers.
 
         Returns:
@@ -1445,7 +1467,48 @@ class RuntimeManager:
         """
         return self._runners.get(runner_name)
 
-    def get_runners_for_store(self, store_name: str) -> List[str]:
+    def install_game(self, store_name: str, app_id: str) -> LaunchResult | None:
+        """None when no available runner can install games of this store."""
+        for runner_name in self.get_runners_for_store(store_name):
+            runner = self.get_runner(runner_name)
+            if runner is None:
+                continue
+            url = runner.build_install_url(store_name, app_id)
+            if not url:
+                continue
+            intent = LaunchIntent(
+                method=LaunchMethod.URL_SCHEME,
+                runner_name=runner_name,
+                store_name=store_name,
+                app_id=app_id,
+                url=url,
+            )
+            logger.info(
+                "Installing %s/%s via runner %s: %s", store_name, app_id, runner_name, url,
+            )
+            result = runner.execute_launch(intent)
+            if not result.success:
+                launcher_info = runner.detect_launcher()
+                fallback = (
+                    self._build_url_scheme_fallback(launcher_info, intent)
+                    if launcher_info else None
+                )
+                if fallback:
+                    logger.info(
+                        "URL handler failed, installing through binary: %s",
+                        fallback.executable,
+                    )
+                    result = runner.execute_launch(fallback)
+                    result.url_handler_fallback = True
+            if not result.success:
+                logger.warning(
+                    "Install handoff for %s/%s via %s failed: %s",
+                    store_name, app_id, runner_name, result.error_message,
+                )
+            return result
+        return None
+
+    def get_runners_for_store(self, store_name: str) -> list[str]:
         """Get available runner names that support a store.
 
         Args:
@@ -1465,7 +1528,7 @@ class RuntimeManager:
         candidates.sort(key=lambda x: (-x[0], x[1]))
         return [name for _, name in candidates]
 
-    def get_runtime_stats(self) -> Dict[str, Any]:
+    def get_runtime_stats(self) -> dict[str, Any]:
         """Get platform and runner statistics.
 
         Returns:
@@ -1500,7 +1563,7 @@ class RuntimeManager:
 
 
 # Module-level singleton
-_runtime_manager: Optional[RuntimeManager] = None
+_runtime_manager: RuntimeManager | None = None
 
 
 def get_runtime_manager() -> RuntimeManager:

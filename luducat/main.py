@@ -25,7 +25,7 @@ if stderr_usable(_sys.stderr):
 import argparse
 import logging
 import platform
-import subprocess
+import subprocess  # nosec B404
 import sys
 from pathlib import Path
 
@@ -39,6 +39,7 @@ from .core.config import (
     platform_layout,
 )
 from .core.constants import APP_ICON_BASENAME, APP_ID, APP_NAME, APP_VERSION_FULL
+from .core.content_lists import ensure_user_list_dir
 from .core.database import Database
 from .core.instance_lock import acquire_instance_lock
 from .core.layout_migration import (
@@ -200,6 +201,8 @@ def init_application(config: Config) -> tuple[Database, PluginManager]:
     Returns:
         Tuple of (database, plugin_manager)
     """
+    ensure_user_list_dir()
+
     # Initialize database
     database = Database()
 
@@ -279,11 +282,12 @@ def restart_application() -> None:
         _instance_lock.unlock()
         _instance_lock = None
     logger.info("Restarting luducat")
+    # Both starts below run our own interpreter with our own argv, never user input
     if sys.platform == "win32":
         # The Windows CRT execv joins argv without quoting; paths with spaces split.
-        subprocess.Popen(_restart_args())  # nosec B603 - our own interpreter and argv
+        subprocess.Popen(_restart_args())  # nosec B603
         _os._exit(0)
-    _os.execv(sys.executable, _restart_args())
+    _os.execv(sys.executable, _restart_args())  # nosec B606
 
 
 def _prepare_qt_environment(config: Config) -> None:
@@ -594,7 +598,7 @@ def install_desktop_icons(config: Config) -> bool:
         if desktop_src.exists():
             applications_dest.mkdir(parents=True, exist_ok=True)
             # Copy and update Exec path
-            desktop_content = desktop_src.read_text()
+            desktop_content = desktop_src.read_text(encoding="utf-8")
             # Update Exec to use absolute path
             script_path = base_dir.parent / "luducat.sh"
             if script_path.exists():
@@ -602,11 +606,14 @@ def install_desktop_icons(config: Config) -> bool:
                     "Exec=luducat.sh",
                     f"Exec={script_path}"
                 )
-            (applications_dest / f"{APP_ID}.desktop").write_text(desktop_content)
+            (applications_dest / f"{APP_ID}.desktop").write_text(
+                desktop_content, encoding="utf-8"
+            )
 
         # Update icon cache (best effort)
         try:
-            subprocess.run(
+            # Fixed arguments; the tool is looked up on PATH on purpose
+            subprocess.run(  # nosec B603, B607
                 ["gtk-update-icon-cache", "-f", "-t", str(icons_dest)],
                 capture_output=True,
                 timeout=10
@@ -616,7 +623,8 @@ def install_desktop_icons(config: Config) -> bool:
 
         # Update desktop database (best effort)
         try:
-            subprocess.run(
+            # Fixed arguments; the tool is looked up on PATH on purpose
+            subprocess.run(  # nosec B603, B607
                 ["update-desktop-database", str(applications_dest)],
                 capture_output=True,
                 timeout=10

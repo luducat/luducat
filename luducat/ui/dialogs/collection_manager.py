@@ -9,14 +9,14 @@ Static collections use a dual-pane shuttle widget for game management.
 """
 
 import logging
-from typing import Any, Callable, Dict, List, Optional, Set
+from collections.abc import Callable
+from typing import Any
 
-from luducat.core.json_compat import json
 from PySide6.QtCore import (
-    Qt,
     QModelIndex,
     QSize,
     QSortFilterProxyModel,
+    Qt,
     QTimer,
     Signal,
 )
@@ -25,30 +25,29 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QFormLayout,
-    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
     QLabel,
     QLineEdit,
-    QFileDialog,
     QListView,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QRadioButton,
+    QStackedWidget,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from .tag_editor import ColorButton
-from .save_collection import SaveCollectionDialog
-from ...core.constants import GAME_MODE_FILTERS
-from ...core.plugin_manager import PluginManager
+from luducat.core.json_compat import json
+
 from ...utils.icons import load_tinted_icon
+from .tag_editor import ColorButton
 
 logger = logging.getLogger(__name__)
 
@@ -78,9 +77,9 @@ class CollectionManagerDialog(QDialog):
         self,
         game_service,
         get_game_title: Callable[[str], str],
-        get_game_export_data: Callable[[str], Optional[Dict[str, Any]]],
-        resolve_game_id: Callable[[Dict[str, Any]], Optional[str]],
-        get_all_game_titles: Callable[[], List[tuple]],
+        get_game_export_data: Callable[[str], dict[str, Any] | None],
+        resolve_game_id: Callable[[dict[str, Any]], str | None],
+        get_all_game_titles: Callable[[], list[tuple]],
         count_dynamic_matches: Callable[[str], int],
         parent=None,
     ):
@@ -105,11 +104,11 @@ class CollectionManagerDialog(QDialog):
         self._resolve_game_id = resolve_game_id
         self._get_all_game_titles = get_all_game_titles
         self._count_dynamic_matches = count_dynamic_matches
-        self._collections: List[Dict[str, Any]] = []
-        self._selected_id: Optional[int] = None
+        self._collections: list[dict[str, Any]] = []
+        self._selected_id: int | None = None
 
         # Cached title list: (game_id, title) sorted by title
-        self._cached_titles: Optional[List[tuple]] = None
+        self._cached_titles: list[tuple] | None = None
 
         # Debounce timer for notes DB writes
         self._notes_timer = QTimer(self)
@@ -237,8 +236,15 @@ class CollectionManagerDialog(QDialog):
 
         right_layout.addLayout(bottom_strip)
 
-        self._right_panel.setVisible(False)
-        main_split.addWidget(self._right_panel, stretch=1)
+        # The right side keeps its place without a selection; hiding it let the fixed-width list
+        # float to the middle of the dialog after a delete.
+        self._no_selection_hint = QLabel(_("Select a collection on the left."))
+        self._no_selection_hint.setObjectName("hintLabel")
+        self._no_selection_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._right_stack = QStackedWidget()
+        self._right_stack.addWidget(self._no_selection_hint)
+        self._right_stack.addWidget(self._right_panel)
+        main_split.addWidget(self._right_stack, stretch=1)
 
         root.addLayout(main_split, stretch=1)
 
@@ -393,13 +399,13 @@ class CollectionManagerDialog(QDialog):
         count = self._count_dynamic_matches(filter_json)
         return "~" if count < 0 else str(count)
 
-    def _get_collection_by_id(self, cid: int) -> Optional[dict]:
+    def _get_collection_by_id(self, cid: int) -> dict | None:
         for c in self._collections:
             if c["id"] == cid:
                 return c
         return None
 
-    def _ensure_cached_titles(self) -> List[tuple]:
+    def _ensure_cached_titles(self) -> list[tuple]:
         """Load and cache all (game_id, title) pairs, sorted by title."""
         if self._cached_titles is None:
             titles = self._get_all_game_titles()
@@ -412,17 +418,17 @@ class CollectionManagerDialog(QDialog):
     def _on_selection_changed(self, current, previous) -> None:
         if current is None:
             self._selected_id = None
-            self._right_panel.setVisible(False)
+            self._right_stack.setCurrentWidget(self._no_selection_hint)
             return
 
         cid = current.data(COL_NAME, Qt.ItemDataRole.UserRole)
         self._selected_id = cid
         coll = self._get_collection_by_id(cid)
         if coll is None:
-            self._right_panel.setVisible(False)
+            self._right_stack.setCurrentWidget(self._no_selection_hint)
             return
 
-        self._right_panel.setVisible(True)
+        self._right_stack.setCurrentWidget(self._right_panel)
 
         # Header
         self._collection_header.setText(
@@ -770,7 +776,6 @@ class CollectionManagerDialog(QDialog):
         self._game_service.delete_collection(self._selected_id)
         self._selected_id = None
         self._load_collections()
-        self._right_panel.setVisible(False)
         self.collections_changed.emit()
 
     def _convert_to_static(self) -> None:
@@ -845,7 +850,7 @@ class CollectionManagerDialog(QDialog):
             return
 
         try:
-            with open(path, "r", encoding="utf-8") as f:
+            with open(path, encoding="utf-8") as f:
                 data = json.load(f)
         except json.JSONDecodeError as e:
             QMessageBox.critical(
@@ -871,7 +876,7 @@ class CollectionManagerDialog(QDialog):
 
         self._show_import_dialog(data)
 
-    def _show_import_dialog(self, data: Dict[str, Any]) -> None:
+    def _show_import_dialog(self, data: dict[str, Any]) -> None:
         """Show import options and run import."""
         dlg = QDialog(self)
         dlg.setWindowTitle(_("Import Collection"))

@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QApplication, QProgressDialog
 
 from ..core.constants import APP_NAME
 from ..core.directory_migrate import DirectoryMigration
+from .sync_widget import use_striped_bar
 
 
 class _ProgressSink(QObject):
@@ -55,6 +56,7 @@ def copy_with_progress(kind: str, source: Path, target: Path) -> list[Path]:
         _("Moving {source} to {target}").format(source=source, target=target),
         _("Cancel"), 0, 0,
     )
+    use_striped_bar(dialog)
     if kind == "data":
         title = _("Moving the Data Folder")
     else:

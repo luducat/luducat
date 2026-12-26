@@ -15,7 +15,7 @@ import time
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import text
 
@@ -123,14 +123,15 @@ class _DownloadWorker(threading.Thread):
         throttle_fn,
         num_connections: int,
         chunk_threshold: int,
-        expected_checksum: Optional[str],
-        extra_headers: Optional[dict],
-        cookies: Optional[dict],
+        expected_checksum: str | None,
+        extra_headers: dict | None,
+        cookies: dict | None,
         on_progress=None,
         on_finished=None,
-        chunk_state: Optional[dict] = None,
+        chunk_state: dict | None = None,
         resolve_fn=None,
         resolve_retry_delay: float = 15.0,
+        on_phase=None,
     ) -> None:
         super().__init__(daemon=True)
         self.download_id = download_id
@@ -146,11 +147,16 @@ class _DownloadWorker(threading.Thread):
         self._cookies = cookies
         self._on_progress = on_progress
         self._on_finished = on_finished
+        self._on_phase = on_phase
         self._chunk_state = chunk_state
         self._resolve_fn = resolve_fn
         self._resolve_retry_delay = resolve_retry_delay
         self._last_time = time.monotonic()
         self._last_bytes = 0
+
+    def _report_phase(self, phase: str) -> None:
+        if self._on_phase:
+            self._on_phase(self.download_id, phase)
 
     def _resolve_once(self):
         try:
@@ -227,6 +233,7 @@ class _DownloadWorker(threading.Thread):
             expected_checksum=self._expected_checksum,
             extra_headers=self._extra_headers,
             chunk_state=self._chunk_state,
+            phase_callback=self._report_phase,
         )
 
         if self._on_finished:
@@ -236,6 +243,18 @@ class _DownloadWorker(threading.Thread):
 # ── Download Manager ────────────────────────────────────────────────
 
 
+# json_remove needs SQLite >= 3.38, which luducat requires anyway.
+_CLEAR_REFRESH_BASE = (
+    "UPDATE downloads SET "
+    "metadata_json = json_remove(metadata_json, '$._refresh_attempted'), "
+    "updated_at = :now WHERE metadata_json IS NOT NULL"
+)
+_CLEAR_REFRESH_SQL = {
+    "download": _CLEAR_REFRESH_BASE + " AND id = :key",
+    "group": _CLEAR_REFRESH_BASE + " AND group_id = :key",
+    "all": _CLEAR_REFRESH_BASE,
+}
+
 class DownloadManager:
     """Queue orchestration for the Luducat Downloader.
 
@@ -243,7 +262,7 @@ class DownloadManager:
     bandwidth limiting, and archivist handoff.
     """
 
-    def __init__(self, engine: "Engine", config) -> None:
+    def __init__(self, engine: Engine, config) -> None:
         self._engine = engine
         self._config = config
         self._max_concurrent = config.get("downloads.max_concurrent", 3)
@@ -253,6 +272,10 @@ class DownloadManager:
         )
         self._workers: dict[str, Any] = {}  # download_id -> worker
         self._cancel_events: dict[str, threading.Event] = {}
+        # In-flight phase per download ("verifying" during the checksum
+        # pass). Display only: the row stays DOWNLOADING, so pause,
+        # cancel and startup recovery need no new state.
+        self._phases: dict[str, str] = {}
         self._lock = threading.Lock()
         # Serializes _schedule_next: every finishing worker calls it from
         # its own thread, and two schedulers reading the pending rows at
@@ -413,7 +436,7 @@ class DownloadManager:
         return group_id
 
     def finalize_resolving_group(
-        self, group_id: str, target: "DownloadTarget",
+        self, group_id: str, target: DownloadTarget,
     ) -> None:
         """Transition a RESOLVING group to PENDING with real download data."""
         now = _now_iso()
@@ -498,18 +521,40 @@ class DownloadManager:
         logger.debug("Resolving group %s failed: %s", group_id, error)
 
     def get_queue(self) -> list[dict]:
-        """Group-level summaries for UI display."""
+        """Group-level summaries for UI display.
+
+        Byte totals come from the file rows; phase is "verifying" while
+        every transferring file is in its checksum pass, else None.
+        """
         with self._engine.connect() as conn:
             rows = conn.execute(text(
-                "SELECT g.*, COALESCE(agg.live_bytes, 0) AS downloaded_bytes "
+                "SELECT g.*, COALESCE(agg.live_bytes, 0) AS downloaded_bytes, "
+                "CASE WHEN agg.live_total > 0 THEN agg.live_total "
+                "ELSE g.total_bytes END AS total_bytes "
                 "FROM download_groups g "
                 "LEFT JOIN ("
-                "  SELECT group_id, SUM(bytes_downloaded) AS live_bytes "
+                "  SELECT group_id, SUM(bytes_downloaded) AS live_bytes, "
+                "  SUM(COALESCE(bytes_total, 0)) AS live_total "
                 "  FROM downloads GROUP BY group_id"
                 ") agg ON agg.group_id = g.id "
                 "ORDER BY g.priority ASC, g.created_at DESC"
             )).mappings().all()
-        return [dict(r) for r in rows]
+            active = conn.execute(text(
+                "SELECT id, group_id FROM downloads WHERE status = :downloading"
+            ), {"downloading": _Status.DOWNLOADING}).fetchall()
+        with self._lock:
+            phases = dict(self._phases)
+        by_group: dict[str, list[str | None]] = {}
+        for dl_id, group_id in active:
+            by_group.setdefault(group_id, []).append(phases.get(dl_id))
+        queue = []
+        for r in rows:
+            group = dict(r)
+            seen = by_group.get(group["id"], [])
+            group["phase"] = (seen[0] if seen and len(set(seen)) == 1
+                              else None)
+            queue.append(group)
+        return queue
 
     def get_group_details(self, group_id: str) -> dict:
         """Group + child download details for expanded view."""
@@ -529,9 +574,12 @@ class DownloadManager:
                 {"gid": group_id},
             ).mappings().all()
 
+        with self._lock:
+            phases = dict(self._phases)
         return {
             "group": dict(group),
-            "downloads": [dict(d) for d in downloads],
+            "downloads": [dict(d, phase=phases.get(d["id"]))
+                          for d in downloads],
         }
 
     def _update_download_status(self, download_id: str, status: str) -> None:
@@ -589,28 +637,23 @@ class DownloadManager:
 
     def resume_download(self, download_id: str) -> None:
         """Resume a paused download (sets to PENDING for worker pickup)."""
-        self._clear_refresh_flag("id = :key", download_id)
+        self._clear_refresh_flag("download", download_id)
         self._update_download_status(download_id, _Status.PENDING)
         self._schedule_next()
 
-    def _clear_refresh_flag(self, where_clause: str, key=None) -> None:
+    def _clear_refresh_flag(self, scope: str, key: str | None = None) -> None:
         """Strip _refresh_attempted so an explicit resume gets one fresh
-        automatic 403 retry again. where_clause is a fixed internal
-        fragment ("id = :key" / "group_id = :key" / "1 = 1"), never
-        user input.
+        automatic 403 retry again. scope is "download", "group" or "all".
         """
-        # json_remove needs SQLite >= 3.38, which luducat requires anyway
-        sql = (
-            "UPDATE downloads SET "
-            "metadata_json = json_remove(metadata_json, '$._refresh_attempted'), "
-            "updated_at = :now "
-            f"WHERE {where_clause} AND metadata_json IS NOT NULL"
-        )
+        if scope not in _CLEAR_REFRESH_SQL:
+            raise ValueError(f"unknown refresh flag scope: {scope!r}")
+        if (scope == "all") != (key is None):
+            raise ValueError(f"scope {scope!r} and key {key!r} do not fit together")
         params = {"now": _now_iso()}
         if key is not None:
             params["key"] = key
         with self._engine.connect() as conn:
-            conn.execute(text(sql), params)
+            conn.execute(text(_CLEAR_REFRESH_SQL[scope]), params)
             conn.commit()
 
     def cancel_download(self, download_id: str) -> None:
@@ -646,7 +689,7 @@ class DownloadManager:
         work is requeued.
         """
         logger.debug("Resuming group %s", group_id)
-        self._clear_refresh_flag("group_id = :key", group_id)
+        self._clear_refresh_flag("group", group_id)
         with self._engine.connect() as conn:
             conn.execute(text(
                 "UPDATE downloads SET status = :pending, updated_at = :now "
@@ -697,7 +740,7 @@ class DownloadManager:
 
     def resume_all(self) -> None:
         """Resume all paused/cancelled/failed downloads."""
-        self._clear_refresh_flag("1 = 1")
+        self._clear_refresh_flag("all")
         resumable = (_Status.PAUSED, _Status.CANCELLED, _Status.FAILED)
         with self._engine.connect() as conn:
             conn.execute(text(
@@ -880,6 +923,7 @@ class DownloadManager:
             cookies=cookies,
             on_progress=self._on_worker_progress,
             on_finished=self._on_worker_finished,
+            on_phase=self._on_worker_phase,
             chunk_state=chunk_state,
             resolve_fn=lambda: self._resolve_lazy_url(dl_id),
             resolve_retry_delay=self._config.get(
@@ -906,7 +950,7 @@ class DownloadManager:
 
     def _resolve_lazy_url(
         self, download_id: str,
-    ) -> Optional[tuple[str, Optional[dict[str, str]], Optional[Path]]]:
+    ) -> tuple[str, dict[str, str] | None, Path | None] | None:
         """Resolve an empty download URL from its stable store reference.
 
         Runs on the worker thread (refresh_download_url is a network
@@ -978,7 +1022,7 @@ class DownloadManager:
         return bool(filename) and filename not in (".", "..") \
             and "/" not in filename and "\\" not in filename
 
-    def _adopt_cdn_filename(self, download_id: str, row, url: str) -> Optional[Path]:
+    def _adopt_cdn_filename(self, download_id: str, row, url: str) -> Path | None:
         """Derive the corrected destination when the CDN reveals the real name.
 
         Returns the new destination path, or None when the stored filename
@@ -1009,13 +1053,22 @@ class DownloadManager:
 
     def _on_worker_progress(self, download_id: str, bytes_dl: int,
                             total: int, speed: float) -> None:
-        """Handle progress from a worker."""
+        """total is the Content-Length and replaces the store's rounded estimate; 0 = unknown."""
+        with self._lock:
+            self._phases.pop(download_id, None)
         with self._engine.connect() as conn:
             conn.execute(text(
-                "UPDATE downloads SET bytes_downloaded = :bytes, updated_at = :now "
+                "UPDATE downloads SET bytes_downloaded = :bytes, "
+                "bytes_total = CASE WHEN :total > 0 THEN :total "
+                "ELSE bytes_total END, updated_at = :now "
                 "WHERE id = :id"
-            ), {"bytes": bytes_dl, "id": download_id, "now": _now_iso()})
+            ), {"bytes": bytes_dl, "total": total, "id": download_id,
+                "now": _now_iso()})
             conn.commit()
+
+    def _on_worker_phase(self, download_id: str, phase: str) -> None:
+        with self._lock:
+            self._phases[download_id] = phase
 
     def _on_worker_finished(self, download_id: str, result) -> None:
         """Handle worker completion — timestamp, move, archive, update status."""
@@ -1024,6 +1077,7 @@ class DownloadManager:
         with self._lock:
             self._workers.pop(download_id, None)
             self._cancel_events.pop(download_id, None)
+            self._phases.pop(download_id, None)
 
         try:
             self._handle_worker_result(download_id, result)
@@ -1165,11 +1219,12 @@ class DownloadManager:
                         group.get("store_app_id", ""),
                         group["game_title"],
                         dl_row["filename"],
+                        source_sha256=result.checksum_sha256,
                     )
 
                     # 3. Register in archive manifest
-                    from luducat.core.archivist.types import ArchiveEntry, ArchiveType
                     from luducat.core.archivist.manager import ArchivistManager
+                    from luducat.core.archivist.types import ArchiveEntry, ArchiveType
 
                     archivist = ArchivistManager(
                         engine=self._engine,
@@ -1235,7 +1290,7 @@ class DownloadManager:
         with self._engine.connect() as conn:
             conn.execute(text(
                 "UPDATE downloads SET status = :status, bytes_downloaded = :size, "
-                "chunks_json = NULL, updated_at = :now "
+                "bytes_total = :size, chunks_json = NULL, updated_at = :now "
                 "WHERE id = :id"
             ), {"status": _Status.COMPLETED, "size": result.size,
                 "now": now, "id": download_id})
@@ -1366,10 +1421,10 @@ class DownloadManager:
 
 # ── Singleton ───────────────────────────────────────────────────────
 
-_instance: Optional[DownloadManager] = None
+_instance: DownloadManager | None = None
 
 
-def init_download_manager(engine: "Engine", config) -> DownloadManager:
+def init_download_manager(engine: Engine, config) -> DownloadManager:
     """Initialize the singleton. Called once during app startup."""
     global _instance
     _instance = DownloadManager(engine, config)

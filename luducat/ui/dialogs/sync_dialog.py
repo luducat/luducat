@@ -30,8 +30,6 @@ Visual States:
 """
 
 from enum import Enum
-from pathlib import Path
-from typing import Dict, List, Optional
 
 from PySide6.QtCore import (
     QEasingCurve,
@@ -48,7 +46,6 @@ from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
-    QProgressBar,
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
@@ -57,6 +54,7 @@ from PySide6.QtWidgets import (
 
 from ...core.plugin_manager import PluginManager
 from ...utils.random_image_picker import RandomImagePicker
+from ..sync_widget import StripedProgressBar
 
 
 class SyncItemState(Enum):
@@ -73,7 +71,7 @@ class SyncItemWidget(QWidget):
     Shows state indicator, name, and optional progress (for stores).
     """
 
-    def __init__(self, name: str, display_name: str, parent: Optional[QWidget] = None):
+    def __init__(self, name: str, display_name: str, parent: QWidget | None = None):
         super().__init__(parent)
         self._name = name
         self._display_name = display_name  # Store original display name
@@ -170,12 +168,12 @@ class DistractionPicture(QLabel):
     PICTURE_SIZE = QSize(300, 225)    # Landscape (screenshots, heroes)
     COVER_SIZE = QSize(160, 240)      # Portrait (covers) — 2:3 aspect ratio
 
-    def __init__(self, parent: Optional[QWidget] = None):
+    def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        self._current_pixmap: Optional[QPixmap] = None
-        self._opacity_effect: Optional[QGraphicsOpacityEffect] = None
-        self._animation: Optional[QPropertyAnimation] = None
-        self._pending_pixmap: Optional[QPixmap] = None
+        self._current_pixmap: QPixmap | None = None
+        self._opacity_effect: QGraphicsOpacityEffect | None = None
+        self._animation: QPropertyAnimation | None = None
+        self._pending_pixmap: QPixmap | None = None
 
         self.setFixedSize(self.PICTURE_SIZE)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -326,10 +324,10 @@ class SyncDialog(QDialog):
 
     def __init__(
         self,
-        stores: List[str],
-        metadata_plugins: List[str],
-        skipped_plugins: Optional[List[str]] = None,
-        parent: Optional[QWidget] = None,
+        stores: list[str],
+        metadata_plugins: list[str],
+        skipped_plugins: list[str] | None = None,
+        parent: QWidget | None = None,
     ):
         """Initialize sync dialog.
 
@@ -347,12 +345,12 @@ class SyncDialog(QDialog):
         self._is_closing = False
 
         # Item widgets by name
-        self._store_items: Dict[str, SyncItemWidget] = {}
-        self._metadata_items: Dict[str, SyncItemWidget] = {}
+        self._store_items: dict[str, SyncItemWidget] = {}
+        self._metadata_items: dict[str, SyncItemWidget] = {}
 
         # Image picker and rotation
         self._image_picker = RandomImagePicker()
-        self._rotation_timer: Optional[QTimer] = None
+        self._rotation_timer: QTimer | None = None
 
         self._setup_ui()
         self._setup_image_rotation()
@@ -422,7 +420,7 @@ class SyncDialog(QDialog):
         main_layout.addWidget(self._activity_label)
 
         # Progress bar (count info is in activity text, not duplicated here)
-        self._progress_bar = QProgressBar()
+        self._progress_bar = StripedProgressBar()
         self._progress_bar.setRange(0, 100)
         self._progress_bar.setValue(0)
         self._progress_bar.setTextVisible(False)  # Hide percentage text
@@ -490,7 +488,7 @@ class SyncDialog(QDialog):
         if store in self._store_items:
             self._store_items[store].set_progress(current, total)
 
-    def set_store_finished(self, store: str, stats: Optional[dict] = None) -> None:
+    def set_store_finished(self, store: str, stats: dict | None = None) -> None:
         """Mark a store as finished."""
         if store in self._store_items:
             self._store_items[store].set_state(SyncItemState.FINISHED)
@@ -544,8 +542,8 @@ class SyncDialog(QDialog):
 
     def set_current_game_context(
         self,
-        cover_url: Optional[str] = None,
-        screenshot_urls: Optional[List[str]] = None,
+        cover_url: str | None = None,
+        screenshot_urls: list[str] | None = None,
         game_name: str = "",
     ) -> None:
         """Set current game for image display priority."""

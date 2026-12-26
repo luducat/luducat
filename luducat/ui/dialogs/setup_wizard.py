@@ -14,9 +14,8 @@ Quick setup applies defaults: system theme, backups enabled (~/luducat_Backups).
 import asyncio
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
-from luducat.core.json_compat import json
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import (
@@ -41,8 +40,10 @@ from PySide6.QtWidgets import (
     QWizardPage,
 )
 
-from ...core.config import Config
+from luducat.core.json_compat import json
+
 from ...core.backup_manager import get_default_backup_dir
+from ...core.config import Config
 from ...core.constants import APP_NAME
 from ...core.plugin_manager import PluginManager
 from ...core.theme_manager import ThemeManager, get_themes_dir
@@ -63,7 +64,7 @@ PAGE_UPDATE = 6
 
 # ── Helper functions ─────────────────────────────────────────────────
 
-def _get_app_icon_path() -> Optional[Path]:
+def _get_app_icon_path() -> Path | None:
     """Get path to app icon, checking multiple locations"""
     package_dir = Path(__file__).parent.parent.parent
     icon_paths = [
@@ -115,7 +116,7 @@ class WelcomePage(QWizardPage):
     Replaces the old LanguagePage + IntroductionPage.
     """
 
-    def __init__(self, config: Config, parent: Optional[QWidget] = None):
+    def __init__(self, config: Config, parent: QWidget | None = None):
         super().__init__(parent)
         self._config = config
 
@@ -185,7 +186,7 @@ class WelcomePage(QWizardPage):
             _("Change the display language for the entire application")
         )
 
-        from ...core.i18n import get_available_languages, _detect_system_language
+        from ...core.i18n import _detect_system_language, get_available_languages
         self._available = get_available_languages()
 
         for code, name in self._available.items():
@@ -300,7 +301,7 @@ class DataAccessConsentPage(QWizardPage):
     checkbox that gates local data access throughout the application.
     """
 
-    def __init__(self, config: Config, parent: Optional[QWidget] = None):
+    def __init__(self, config: Config, parent: QWidget | None = None):
         super().__init__(parent)
         self._config = config
 
@@ -484,7 +485,7 @@ class ThemeSelectionPage(QWizardPage):
     def __init__(
         self,
         theme_manager: ThemeManager,
-        parent: Optional[QWidget] = None
+        parent: QWidget | None = None
     ):
         super().__init__(parent)
         self.theme_manager = theme_manager
@@ -595,7 +596,7 @@ class ThemeSelectionPage(QWizardPage):
             variant_name = theme_id.split(":", 1)[1]
             json_path = themes_dir / "variants" / f"{variant_name}.json"
             try:
-                with open(json_path, 'r', encoding='utf-8') as f:
+                with open(json_path, encoding='utf-8') as f:
                     data = json.load(f)
                     return (data.get("author", ""), data.get("description", ""))
             except Exception:
@@ -681,7 +682,7 @@ class ThemeSelectionPage(QWizardPage):
 class StoreSelectionPage(QWizardPage):
     """Select which store plugins to enable — at least one required."""
 
-    def __init__(self, plugin_manager: PluginManager, parent: Optional[QWidget] = None):
+    def __init__(self, plugin_manager: PluginManager, parent: QWidget | None = None):
         super().__init__(parent)
         self.plugin_manager = plugin_manager
 
@@ -717,22 +718,23 @@ class StoreSelectionPage(QWizardPage):
         store_layout.setSpacing(8)
 
         # Store checkboxes (auto-generated from store plugins)
-        self.store_checkboxes: Dict[str, QCheckBox] = {}
+        self.store_checkboxes: dict[str, QCheckBox] = {}
 
         # Get all store plugins from plugin manager
         store_plugins = plugin_manager.get_plugins_by_type(PluginType.STORE)
 
+        discovered = plugin_manager.get_discovered_plugins()
         for plugin_name, plugin_instance in store_plugins.items():
+            meta = discovered.get(plugin_name)
+            # A hidden plugin has no checkbox: a flag written for it would
+            # switch off every store it spawns, with nothing in the UI to undo it
+            if meta is not None and meta.hidden is True:
+                continue
             display_name = getattr(
                 plugin_instance, 'display_name',
                 PluginManager.get_store_display_name(plugin_name),
             )
-            description = ""
-
-            # Get description from plugin metadata
-            discovered = plugin_manager.get_discovered_plugins()
-            if plugin_name in discovered:
-                description = discovered[plugin_name].description
+            description = meta.description if meta is not None else ""
 
             cb = QCheckBox(display_name)
             if description:
@@ -767,7 +769,7 @@ class StoreSelectionPage(QWizardPage):
               "Additional options can be configured in Settings later.")
         )
 
-    def get_enabled_stores(self) -> List[str]:
+    def get_enabled_stores(self) -> list[str]:
         """Return list of enabled store plugin IDs"""
         return [pid for pid, cb in self.store_checkboxes.items() if cb.isChecked()]
 
@@ -797,7 +799,7 @@ class CredentialsPage(QWizardPage):
         self,
         plugin_manager: PluginManager,
         config: Config,
-        parent: Optional[QWidget] = None
+        parent: QWidget | None = None
     ):
         super().__init__(parent)
         self.plugin_manager = plugin_manager
@@ -809,11 +811,11 @@ class CredentialsPage(QWizardPage):
         )
 
         self._layout = QVBoxLayout(self)
-        self._sections: Dict[str, QGroupBox] = {}
+        self._sections: dict[str, QGroupBox] = {}
         # Per-store widgets: {plugin_id: {status_icon, status_label, login_btn, ...}}
-        self._store_widgets: Dict[str, Dict[str, Any]] = {}
-        self._plugin_cache: Dict[str, Any] = {}
-        self._enabled_stores: List[str] = []
+        self._store_widgets: dict[str, dict[str, Any]] = {}
+        self._plugin_cache: dict[str, Any] = {}
+        self._enabled_stores: list[str] = []
 
     # ── Page lifecycle ───────────────────────────────────────────────
 
@@ -856,6 +858,9 @@ class CredentialsPage(QWizardPage):
         # checks it before reading cookies)
         if hasattr(wizard, 'consent_page') and wizard.consent_page.is_consent_granted():
             self.config.set("privacy.local_data_access_consent", True)
+            # Loaded plugins read consent once at registration; a browser-cookie store
+            # (JAST USA) would stay "Not connected" until the wizard ends (lud-pcds)
+            self.plugin_manager.refresh_all_consent()
 
         # Check auth state for all stores
         self._refresh_all_statuses()
@@ -907,7 +912,7 @@ class CredentialsPage(QWizardPage):
 
         vbox.addLayout(status_row)
 
-        widgets: Dict[str, Any] = {
+        widgets: dict[str, Any] = {
             "status_icon": icon_label,
             "status_label": status_label,
             "login_btn": login_btn,
@@ -922,7 +927,7 @@ class CredentialsPage(QWizardPage):
         self._sections[plugin_id] = group
         self._layout.addWidget(group)
 
-    def _build_steam_fields(self, parent_layout: QVBoxLayout, widgets: Dict[str, Any]) -> None:
+    def _build_steam_fields(self, parent_layout: QVBoxLayout, widgets: dict[str, Any]) -> None:
         """Build inline SteamID + API key fields for Steam."""
         container = QWidget()
         container.setVisible(False)
@@ -998,14 +1003,28 @@ class CredentialsPage(QWizardPage):
         elif plugin_id == "steam":
             self._on_steam_login()
         else:
-            # Generic fallback: just load and check is_authenticated
+            # Other stores (ZOOM, JAST USA, MangaGamer) bring their own login action,
+            # the same one their Configure dialog shows; it blocks until done.
             store = self._get_plugin_instance(plugin_id)
-            if store and store.is_authenticated():
-                self._set_status(plugin_id, True,
-                                 _("Connected"))
-            else:
-                self._set_status(plugin_id, False,
-                                 _("Not connected"))
+            login = self._store_login_action(store)
+            if login is not None:
+                login.callback()
+            self._update_store_status(plugin_id)
+
+    @staticmethod
+    def _store_login_action(store):
+        """The store's own "login" config action, or None."""
+        if store is None or not hasattr(store, "get_config_actions"):
+            return None
+        try:
+            actions = store.get_config_actions() or []
+        except Exception as e:  # a plugin's failure must not take the wizard down
+            logger.warning("Could not read login actions: %s", e)
+            return None
+        for action in actions:
+            if getattr(action, "id", None) == "login" and callable(getattr(action, "callback", None)):
+                return action
+        return None
 
     # ── Epic auth flow ───────────────────────────────────────────────
 
@@ -1282,7 +1301,7 @@ class CredentialsPage(QWizardPage):
         if btn:
             btn.setText(_("Re-login") if is_auth else _("Login"))
 
-    def _set_status(self, plugin_id: str, ok: Optional[bool], text: str) -> None:
+    def _set_status(self, plugin_id: str, ok: bool | None, text: str) -> None:
         """Set status icon + label for a store. ok=None for neutral/pending."""
         widgets = self._store_widgets.get(plugin_id, {})
         icon_label = widgets.get("status_icon")
@@ -1356,7 +1375,7 @@ class BackupConfigPage(QWizardPage):
     def __init__(
         self,
         config: Config,
-        parent: Optional[QWidget] = None,
+        parent: QWidget | None = None,
     ):
         super().__init__(parent)
         self.config = config
@@ -1472,7 +1491,7 @@ class BackupConfigPage(QWizardPage):
 class UpdateOptInPage(QWizardPage):
     """Update notification opt-in — final page on both paths."""
 
-    def __init__(self, parent: Optional[QWidget] = None):
+    def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
 
         self.setTitle(_("Update Notifications"))
@@ -1565,7 +1584,7 @@ class SetupWizard(QWizard):
         config: Config,
         plugin_manager: PluginManager,
         theme_manager: ThemeManager,
-        parent: Optional[QWidget] = None,
+        parent: QWidget | None = None,
         is_first_run: bool = True,
         is_rerun: bool = False,
     ):
@@ -1581,6 +1600,8 @@ class SetupWizard(QWizard):
         # revert if the user cancels after testing a different language.
         from ...core.i18n import get_current_language
         self._original_language = get_current_language()
+        # The login page applies consent early; a cancel must take it back
+        self._original_consent = bool(config.get("privacy.local_data_access_consent", False))
 
         self.setWindowTitle(_("{app_name} Setup").format(app_name=APP_NAME))
         self.setWizardStyle(QWizard.WizardStyle.ModernStyle)
@@ -1725,16 +1746,24 @@ class SetupWizard(QWizard):
         super().accept()
 
     def reject(self) -> None:
-        """Revert live language preview when the wizard is cancelled."""
+        """Revert the live language preview and the early consent when the wizard is cancelled."""
         from ...core.i18n import get_current_language, init_i18n
 
+        if bool(self.config.get("privacy.local_data_access_consent", False)) != self._original_consent:
+            self.config.set("privacy.local_data_access_consent", self._original_consent)
+            self.plugin_manager.refresh_all_consent()
+            # A Steam login in the wizard has saved the early consent to disk already
+            try:
+                self.config.save()
+            except OSError as e:
+                logger.error("Could not save the restored consent on cancel: %s", e)
         if get_current_language() != self._original_language:
             init_i18n(self._original_language)
             logger.info("Wizard cancelled — reverted language to '%s'",
                         self._original_language)
         super().reject()
 
-    def get_enabled_stores(self) -> List[str]:
+    def get_enabled_stores(self) -> list[str]:
         """Get list of enabled store plugin IDs"""
         return self.store_page.get_enabled_stores()
 

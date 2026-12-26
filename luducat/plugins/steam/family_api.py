@@ -9,9 +9,14 @@ family group information and shared library games.
 Requires browser session cookies for authentication.
 """
 
+import base64
+import binascii
 import logging
+import time
+import urllib.parse
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+
+from luducat.plugins.sdk.json import json
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +32,7 @@ class FamilyMember:
     role: int  # 1 = adult, 2 = child (unconfirmed)
     time_joined: int
     cooldown_seconds_remaining: int = 0
-    nickname: Optional[str] = None  # Resolved via Steam profile API
+    nickname: str | None = None  # Resolved via Steam profile API
 
 
 @dataclass
@@ -35,7 +40,7 @@ class FamilyGroup:
     """Steam Family group information"""
     groupid: str
     name: str
-    members: List[FamilyMember] = field(default_factory=list)
+    members: list[FamilyMember] = field(default_factory=list)
     free_spots: int = 0
 
     def get_member_name(self, steamid: str) -> str:
@@ -51,9 +56,9 @@ class SharedApp:
     """A game available via family sharing"""
     appid: int
     name: str
-    owner_steamids: List[str] = field(default_factory=list)
-    capsule_filename: Optional[str] = None
-    img_icon_hash: Optional[str] = None
+    owner_steamids: list[str] = field(default_factory=list)
+    capsule_filename: str | None = None
+    img_icon_hash: str | None = None
     exclude_reason: int = 0
     rt_time_acquired: int = 0
     rt_last_played: int = 0
@@ -61,7 +66,7 @@ class SharedApp:
     app_type: int = 1
 
     @property
-    def primary_owner(self) -> Optional[str]:
+    def primary_owner(self) -> str | None:
         """Get the primary owner steamid (first in list)"""
         return self.owner_steamids[0] if self.owner_steamids else None
 
@@ -98,8 +103,8 @@ class SteamFamilyAPI:
         """
         self.steamid = steamid
         self._http = http_client
-        self.access_token: Optional[str] = None
-        self.family_groupid: Optional[str] = None
+        self.access_token: str | None = None
+        self.family_groupid: str | None = None
 
     def load_cookies_from_browser(self) -> bool:
         """Load Steam session cookies from system browser
@@ -171,7 +176,7 @@ class SteamFamilyAPI:
         logger.debug("Using fallback cookie detection.")
         return self.load_cookies_from_browser()
 
-    def set_cookies(self, cookies: Dict[str, str]) -> None:
+    def set_cookies(self, cookies: dict[str, str]) -> None:
         """Set cookies directly (for stored sessions)
 
         Args:
@@ -212,17 +217,62 @@ class SteamFamilyAPI:
             logger.error(f"Login verification failed: {e}")
             return False
 
-    def get_access_token(self) -> Optional[str]:
-        """Get webapi access token from Steam's pointssummary API
+    def get_access_token(self) -> str | None:
+        """The store's steamLoginSecure cookie ("<steamid64>||<jwt>", audience web:store) comes first;
+        since December 2026 ajaxgetasyncconfig answers with HTML, so it is only the fallback."""
+        token, other_account = self._token_from_login_cookie()
+        if token:
+            self.access_token = token
+            return token
+        if other_account:
+            # The endpoint authenticates with the same browser session, so it would answer for that account too.
+            return None
+        return self._token_from_pointssummary()
 
-        Uses the undocumented ajaxgetasyncconfig endpoint which returns
-        the webapi_token needed for IFamilyGroupsService API calls.
+    def _token_from_login_cookie(self) -> tuple[str | None, bool]:
+        """Return the store login token, and whether the browser session belongs to another account."""
+        other_account = False
+        for cookie in self._http.session.cookies:
+            # One such cookie per Steam subdomain; the audience tells the store one apart.
+            if cookie.name != "steamLoginSecure":
+                continue
+            cookie_steamid, sep, jwt = urllib.parse.unquote(cookie.value or "").partition("||")
+            try:
+                if not sep or jwt.count(".") != 2:
+                    raise ValueError("not <steamid>||<jwt>")
+                segment = jwt.split(".")[1]
+                claims = json.loads(base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4)))
+                if not isinstance(claims, dict):
+                    raise ValueError("payload is not an object")
+                audience, expires = claims.get("aud"), claims.get("exp")
+                if isinstance(audience, str):
+                    audience = [audience]
+                if not isinstance(audience, list) or type(expires) not in (int, float):
+                    raise ValueError("aud or exp missing or of an unexpected type")
+            except (ValueError, binascii.Error) as e:
+                logger.debug("store login cookie unreadable: %s", e)
+                continue
+            hours_left = (expires - time.time()) / 3600
+            if "web:store" not in audience:
+                logger.debug("store login cookie has audience %s, not web:store", audience)
+            elif self.steamid and cookie_steamid != str(self.steamid):
+                logger.warning("The browser is signed in to another Steam account than the one "
+                               "configured in luducat; its store login is not used")
+                other_account = True
+            elif hours_left <= 0:
+                logger.warning("Steam store login in the browser expired %.1f h ago; open the "
+                               "Steam store once in the browser to renew it", -hours_left)
+            elif hours_left < 1 / 60:
+                logger.warning("Steam store login in the browser expires within a minute; open the "
+                               "Steam store once in the browser to renew it")
+            else:
+                logger.info("Got Steam web token from the store login cookie (valid %.1f h)", hours_left)
+                return jwt, False
+        return None, other_account
 
-        Returns:
-            Access token string or None if request failed
-        """
+    def _token_from_pointssummary(self) -> str | None:
+        """The pre-December-2026 route: ajaxgetasyncconfig returned the token as JSON."""
         try:
-            # Debug: log cookies with domains to diagnose auth issues
             cookie_info = [(c.name, c.domain) for c in self._http.session.cookies]
             logger.debug(f"Session cookies before request: {cookie_info}")
 
@@ -232,21 +282,24 @@ class SteamFamilyAPI:
                 timeout=10
             )
 
-            logger.debug(f"pointssummary response: status={response.status_code}, body={response.text[:200]}")
+            # The body carries the token: log its shape, never its content.
+            content_type = response.headers.get("Content-Type", "")
+            logger.debug("pointssummary response: status=%s, type=%s, %d bytes",
+                         response.status_code, content_type, len(response.text))
 
             if response.status_code != 200:
-                logger.warning(f"pointssummary request failed: {response.status_code}")
+                logger.warning("pointssummary request failed: %s", response.status_code)
                 return None
 
-            data = response.json()
-
-            # Handle unexpected response formats
-            if isinstance(data, list):
-                logger.warning(f"pointssummary returned list instead of dict: {data}")
+            try:
+                data = response.json()
+            except ValueError:
+                logger.warning("pointssummary returned %s instead of JSON; Steam may have moved "
+                               "the token endpoint", content_type or "no content type")
                 return None
 
             if not isinstance(data, dict):
-                logger.warning(f"pointssummary returned unexpected type: {type(data)}")
+                logger.warning("pointssummary returned %s instead of an object", type(data).__name__)
                 return None
 
             if data.get('success') == 1 and 'data' in data:
@@ -258,14 +311,15 @@ class SteamFamilyAPI:
                         logger.info("Got webapi_token from pointssummary")
                         return self.access_token
 
-            logger.warning(f"pointssummary response missing webapi_token: {data}")
+            logger.warning("pointssummary response has no webapi_token (success=%s, keys=%s)",
+                           data.get('success'), sorted(data))
             return None
 
         except Exception as e:
             logger.warning(f"Failed to get access token: {e}")
             return None
 
-    def get_family_group(self) -> Optional[FamilyGroup]:
+    def get_family_group(self) -> FamilyGroup | None:
         """Get the user's family group information
 
         Returns:
@@ -322,10 +376,11 @@ class SteamFamilyAPI:
                 free_spots=fg_data.get('free_spots', 0),
             )
 
-            logger.info(f"Found family group '{family_group.name}' with {len(members)} members")
+            # The family's name is a surname more often than not; it stays out of the log.
+            logger.info("Found family group with %d members", len(members))
             logger.debug(
-                "Family group overview: groupid=%s, name=%s, free_spots=%d",
-                family_group.groupid, family_group.name, family_group.free_spots,
+                "Family group overview: groupid=%s, free_spots=%d",
+                family_group.groupid, family_group.free_spots,
             )
             for m in members:
                 logger.debug(
@@ -343,7 +398,7 @@ class SteamFamilyAPI:
         include_own: bool = True,
         include_free: bool = False,
         include_excluded: bool = False
-    ) -> List[SharedApp]:
+    ) -> list[SharedApp]:
         """Get all apps available via family sharing
 
         Args:
@@ -420,7 +475,7 @@ class SteamFamilyAPI:
             logger.error(f"Failed to get shared library apps: {e}")
             return []
 
-    def get_borrowed_apps(self) -> List[SharedApp]:
+    def get_borrowed_apps(self) -> list[SharedApp]:
         """Get only borrowed apps (not owned by current user)
 
         Convenience method that filters out games owned by the current user.
@@ -442,9 +497,9 @@ class SteamFamilyAPI:
 
 def fetch_family_shared_games(
     steamid: str,
-    cookies: Optional[Dict[str, str]] = None,
+    cookies: dict[str, str] | None = None,
     http_client=None,
-) -> Tuple[List[SharedApp], Optional[FamilyGroup], Dict[str, int]]:
+) -> tuple[list[SharedApp], FamilyGroup | None, dict[str, int]]:
     """Convenience function to fetch family shared games
 
     Args:

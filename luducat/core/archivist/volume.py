@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
 import unicodedata
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 
 _UNSAFE_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -67,7 +69,7 @@ def _first_letter(slug: str) -> str:
     return "0" if slug[0].isdigit() else slug[0]
 
 
-def validate_custom_layout(template: str) -> "str | None":
+def validate_custom_layout(template: str) -> str | None:
     """Check a custom layout template. Returns an error message or None.
 
     Called on settings input before the value is accepted, and again by
@@ -144,7 +146,7 @@ class VolumeManager:
         self,
         base_path: Path,
         organization: str = "store-slug",
-        custom_layout: "str | None" = None,
+        custom_layout: str | None = None,
     ) -> None:
         if organization not in VALID_ORGANIZATIONS:
             raise ValueError(
@@ -223,30 +225,25 @@ class VolumeManager:
         store_app_id: str,
         game_title: str,
         filename: str,
+        source_sha256: str | None = None,
     ) -> tuple[Path, str]:
         """Move a completed download to its final location in the volume.
 
         Preserves file timestamps. Returns (absolute_path, posix_relative_path).
-        Uses os.rename() for same-filesystem moves (inherently preserves
-        timestamps), shutil.copy2() + os.unlink() for cross-filesystem.
-
-        A same-name file already in the volume is only replaced when the
-        sizes match (a re-download of the same release). On a size
-        mismatch the old file is parked next to the new one -- GOG
-        re-signs installers without bumping the build number, and an
-        archive that predates the manifest may hold variants the
-        download filename cannot distinguish. Never destroy what a
-        preservation archive already has.
+        An identical same-name file in the volume stays, with its date,
+        and the download is dropped; a different one is parked beside
+        the new file, since GOG re-signs installers under one name.
         """
         rel = self.relative_path(store_name, store_app_id, game_title, filename)
         dest = self._contained(self.base_path / Path(rel))
         dest.parent.mkdir(parents=True, exist_ok=True)
 
         if dest.exists():
-            source_size = source_path.stat().st_size
-            if dest.stat().st_size != source_size:
-                parked = self._parking_name(dest)
-                os.rename(dest, parked)  # rename keeps the original mtime
+            if _same_content(dest, source_path, source_sha256):
+                source_path.unlink()
+                return dest, rel
+            parked = self._parking_name(dest)
+            os.rename(dest, parked)  # rename keeps the original mtime
 
         try:
             # Same filesystem — atomic rename, preserves timestamps
@@ -259,18 +256,31 @@ class VolumeManager:
         return dest, rel
 
     @staticmethod
-    def _parking_name(dest: Path) -> Path:
-        """Non-colliding sibling name for a displaced file (.old, .old.1, ...).
+    def _parking_name(dest: Path, now: datetime | None = None) -> Path:
+        """Non-colliding sibling name for a displaced file.
 
-        The .old suffix matches what lgogdownloader leaves behind, so
-        existing archives already treat it as a parked previous version.
+        lgogdownloader's shape, name.YYYYMMDDTHHMMSS.old in local time
+        (its src/downloader.cpp); adoption ignores the .old ending.
         """
-        parked = dest.with_name(dest.name + ".old")
+        stamp = (now or datetime.now()).strftime("%Y%m%dT%H%M%S")
+        parked = dest.with_name(f"{dest.name}.{stamp}.old")
         counter = 0
         while parked.exists():
             counter += 1
-            parked = dest.with_name(f"{dest.name}.old.{counter}")
+            parked = dest.with_name(f"{dest.name}.{stamp}-{counter}.old")
         return parked
+
+
+def _sha256_of(path: Path) -> str:
+    with path.open("rb") as fh:
+        return hashlib.file_digest(fh, "sha256").hexdigest()
+
+
+def _same_content(existing: Path, source: Path, source_sha256: str | None) -> bool:
+    if existing.stat().st_size != source.stat().st_size:
+        return False
+    wanted = source_sha256.lower() if source_sha256 else _sha256_of(source)
+    return _sha256_of(existing) == wanted
 
 
 def volume_manager_from_config(config) -> VolumeManager:

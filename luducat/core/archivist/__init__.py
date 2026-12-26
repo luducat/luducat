@@ -5,15 +5,15 @@ Layer 1 of the Luducat Downloader architecture. Manages where downloaded files
 are stored, how they're organized, and tracks them in a manifest database.
 """
 
+from luducat.core.archivist.manager import ArchivistManager
 from luducat.core.archivist.types import (
-    ArchiveType,
     ArchiveEntry,
     ArchiveRequest,
-    GameDownloadInfo,
+    ArchiveType,
     DownloadTarget,
+    GameDownloadInfo,
 )
 from luducat.core.archivist.volume import VolumeManager
-from luducat.core.archivist.manager import ArchivistManager
 
 __all__ = [
     "ArchiveType",

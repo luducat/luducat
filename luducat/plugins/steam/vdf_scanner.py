@@ -76,13 +76,13 @@ def parse_user_config(
         if path.exists():
             try:
                 data = vdf.load(open(path, encoding="utf-8", errors="replace"))
-                logger.debug(f"Loaded sharedconfig.vdf from: {path}")
+                logger.debug("Loaded sharedconfig.vdf")
                 break
             except Exception as e:
-                logger.warning(f"Failed to parse {path}: {e}")
+                logger.warning("Failed to parse %s: %s", path.name, type(e).__name__)
 
     if data is None:
-        logger.debug(f"No sharedconfig.vdf found for Steam3 ID {steam3_id}")
+        logger.debug("No sharedconfig.vdf found for this Steam account")
         return {"tags": {}, "favorites": set(), "hidden": set()}
 
     # Navigate to apps section
@@ -169,7 +169,7 @@ def parse_library_folders(steam_path: Path) -> list[dict[str, Any]]:
                 logger.debug(f"Loaded libraryfolders.vdf from: {path}")
                 break
             except Exception as e:
-                logger.warning(f"Failed to parse {path}: {e}")
+                logger.warning("Failed to parse %s: %s", path.name, type(e).__name__)
 
     if data is None:
         logger.debug("No libraryfolders.vdf found")

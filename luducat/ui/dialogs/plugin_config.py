@@ -9,36 +9,38 @@ Handles credential storage via system keyring.
 
 import logging
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
-from PySide6.QtCore import Qt, Signal, QThread, QTimer
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
+    QComboBox,
     QDialog,
-    QVBoxLayout,
-    QHBoxLayout,
+    QDialogButtonBox,
+    QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
+    QFrame,
+    QGroupBox,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
-    QCheckBox,
-    QSpinBox,
-    QDoubleSpinBox,
-    QComboBox,
-    QPushButton,
-    QDialogButtonBox,
     QMessageBox,
-    QGroupBox,
-    QFrame,
-    QWidget,
     QProgressDialog,
-    QFileDialog,
+    QPushButton,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
 )
+
+from luducat.utils.style_helpers import set_status_property
 
 from ...core.config import Config
 from ...core.credentials import CredentialManager
 from ...core.plugin_manager import PluginManager
 from ...utils.icons import load_tinted_icon
-from luducat.utils.style_helpers import set_status_property
+from ..sync_widget import use_striped_bar
 
 logger = logging.getLogger(__name__)
 
@@ -417,6 +419,7 @@ def _purge_cached_images(plugin_name: str, urls: list) -> tuple:
     import hashlib
     from pathlib import Path
     from urllib.parse import urlparse
+
     from ...core.config import get_cache_dir
 
     cache_base = get_cache_dir()
@@ -442,7 +445,8 @@ def _purge_cached_images(plugin_name: str, urls: list) -> tuple:
                     bytes_freed += cache_file.stat().st_size
                     cache_file.unlink()
                     files_deleted += 1
-        except Exception:
+        except Exception as e:
+            logger.debug("Cache cleanup skipped an entry: %s", e)
             continue
 
     logger.info(
@@ -649,7 +653,7 @@ class PluginConfigDialog(QDialog):
         config: Config,
         plugin_manager: PluginManager,
         credentials: CredentialManager,
-        parent: Optional[QDialog] = None,
+        parent: QDialog | None = None,
     ):
         super().__init__(parent)
 
@@ -679,9 +683,9 @@ class PluginConfigDialog(QDialog):
             self.setMinimumHeight(350)
 
         # Track input widgets
-        self._widgets: Dict[str, Any] = {}
+        self._widgets: dict[str, Any] = {}
         # Track action buttons by action id
-        self._action_buttons: Dict[str, QPushButton] = {}
+        self._action_buttons: dict[str, QPushButton] = {}
 
         self._setup_ui()
         self._load_settings()
@@ -889,7 +893,7 @@ class PluginConfigDialog(QDialog):
 
         # Separate fields into main group vs sectioned groups
         main_fields = {}
-        sections: Dict[str, Dict] = {}  # section_title -> {key: field_def}
+        sections: dict[str, dict] = {}  # section_title -> {key: field_def}
         for key, field_def in schema.items():
             if not isinstance(field_def, dict):
                 continue
@@ -1121,7 +1125,7 @@ class PluginConfigDialog(QDialog):
             pjson_path = self.metadata.plugin_dir / "plugin.json"
             if pjson_path.exists():
                 try:
-                    with open(pjson_path, "r", encoding="utf-8") as f:
+                    with open(pjson_path, encoding="utf-8") as f:
                         pjson = json.load(f)
                     helper_tool = pjson.get("helper_tool")
                 except Exception:
@@ -1528,8 +1532,8 @@ class PluginConfigDialog(QDialog):
         # Unpair if currently paired
         try:
             self._bridge_plugin.unpair_bridge()
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Unpairing the bridge failed: %s", e)
 
         # Reset widget values to defaults from schema
         schema = self.metadata.settings_schema or {}
@@ -1734,8 +1738,8 @@ class PluginConfigDialog(QDialog):
                     new_ver = mgr.check_for_updates()
                     if new_ver:
                         update_available = True
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("Update check failed: %s", e)
 
             if update_available:
                 self._helper_download_btn.setText(_("Update"))
@@ -1952,7 +1956,7 @@ class PluginConfigDialog(QDialog):
                             )
                     return _wrapped
                 btn.clicked.connect(
-                    lambda checked, w=_make_auth_wrapper(callback): w()
+                    lambda checked, w=_make_auth_wrapper(callback): w()  # noqa: B008 - bound once, at connect time
                 )
             else:
                 btn.clicked.connect(lambda checked, cb=callback: cb())
@@ -1971,7 +1975,7 @@ class PluginConfigDialog(QDialog):
                                 )
                         return _wrapped
                     btn.clicked.connect(
-                        lambda checked, w=_make_str_auth_wrapper(callback): w()
+                        lambda checked, w=_make_str_auth_wrapper(callback): w()  # noqa: B008 - bound once, at connect time
                     )
                 else:
                     btn.clicked.connect(
@@ -1990,7 +1994,7 @@ class PluginConfigDialog(QDialog):
                             )
                     return _call
                 btn.clicked.connect(
-                    lambda checked, cb=_make_plugin_callback(callback): cb()
+                    lambda checked, cb=_make_plugin_callback(callback): cb()  # noqa: B008 - bound once, at connect time
                 )
 
         # Help URL gets special cursor
@@ -2015,8 +2019,8 @@ class PluginConfigDialog(QDialog):
                     btn = self._action_buttons.get(action_def["id"])
                     if btn:
                         btn.setEnabled(is_auth)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Could not update auth-dependent buttons: %s", e)
 
     def _open_help_url(self) -> None:
         """Open the auth help URL in the default browser."""
@@ -2028,7 +2032,7 @@ class PluginConfigDialog(QDialog):
             open_url(help_url)
 
     def _build_two_column_settings(
-        self, group: QGroupBox, top_form: QFormLayout, schema: Dict
+        self, group: QGroupBox, top_form: QFormLayout, schema: dict
     ) -> None:
         """Build a two-column settings layout.
 
@@ -2134,6 +2138,7 @@ class PluginConfigDialog(QDialog):
     def _open_author_lists(self) -> None:
         """Open the author scores dialog."""
         from datetime import datetime, timedelta
+
         from luducat.plugins.steamgriddb.ui.author_dialog import AuthorScoreDialog
 
         config_key = f"plugins.{self.plugin_name}"
@@ -2199,7 +2204,7 @@ class PluginConfigDialog(QDialog):
                         continue
                     # Jittered delay between requests (0.4–1.2s)
                     if fetched > 0:
-                        time.sleep(0.4 + random.random() * 0.8)
+                        time.sleep(0.4 + random.random() * 0.8)  # nosec B311 - request jitter
                     stats = plugin.fetch_user_stats(steam_id)
                     fetched += 1
                     if stats:
@@ -2295,8 +2300,8 @@ class PluginConfigDialog(QDialog):
                                 resolved = steam_id_lookup(name)
                                 if resolved:
                                     author_data[name]["steam_id"] = resolved
-                            except Exception:
-                                pass
+                            except Exception as e:
+                                logger.debug("Steam ID lookup failed for an author: %s", e)
                     finally:
                         QApplication.restoreOverrideCursor()
 
@@ -2428,7 +2433,7 @@ class PluginConfigDialog(QDialog):
             logger.debug(f"Could not build steam_id_lookup: {e}")
             return None
 
-    def _create_field_widget(self, key: str, field_def: Dict) -> Optional[QWidget]:
+    def _create_field_widget(self, key: str, field_def: dict) -> QWidget | None:
         """Create appropriate widget for field type"""
         field_type = field_def.get("type", "string")
 
@@ -2842,6 +2847,7 @@ class PluginConfigDialog(QDialog):
         self._sync_progress = QProgressDialog(
             _("Starting IGDB sync..."), _("Cancel"), 0, 100, self
         )
+        use_striped_bar(self._sync_progress)
         self._sync_progress.setWindowTitle(_("IGDB Sync"))
         self._sync_progress.setWindowModality(Qt.WindowModality.WindowModal)
         self._sync_progress.setMinimumDuration(0)
@@ -2897,7 +2903,7 @@ class PluginConfigDialog(QDialog):
 
         def lookup_title(store_name: str, store_app_id: str):
             """Look up original title for a store game"""
-            from ...core.database import StoreGame, Game
+            from ...core.database import Game, StoreGame
             try:
                 session = db.get_session()
                 try:
@@ -3055,6 +3061,7 @@ class PluginConfigDialog(QDialog):
             _("Starting PCGamingWiki {}...").format(mode_label.lower()),
             _("Cancel"), 0, 100, self,
         )
+        use_striped_bar(self._sync_progress)
         self._sync_progress.setWindowTitle(_("PCGamingWiki Sync - {}").format(mode_label))
         self._sync_progress.setWindowModality(Qt.WindowModality.WindowModal)
         self._sync_progress.setMinimumDuration(0)
@@ -3171,6 +3178,7 @@ class PluginConfigDialog(QDialog):
             _("Starting ProtonDB {}...").format(mode_label.lower()),
             _("Cancel"), 0, 100, self,
         )
+        use_striped_bar(self._sync_progress)
         self._sync_progress.setWindowTitle(_("ProtonDB Sync - {}").format(mode_label))
         self._sync_progress.setWindowModality(Qt.WindowModality.WindowModal)
         self._sync_progress.setMinimumDuration(0)
@@ -3473,7 +3481,7 @@ class PluginConfigDialog(QDialog):
             QMessageBox.critical(self, _("Error"), _("Failed to open login dialog: {}").format(e))
             logger.exception("Login dialog error")
 
-    def _process_cookies(self, cookies: Dict[str, str], plugin) -> None:
+    def _process_cookies(self, cookies: dict[str, str], plugin) -> None:
         """Process browser cookies for authentication"""
         self.status_label.setText(_("Processing login..."))
         set_status_property(self.status_label, "")

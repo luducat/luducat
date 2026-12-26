@@ -9,8 +9,9 @@ Extracted from GameService to reduce its responsibilities.
 """
 
 import logging
+from collections.abc import Iterable
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any
 
 from .database import (
     Database,
@@ -19,6 +20,7 @@ from .database import (
     get_or_create_user_data,
 )
 from .dt import utc_now
+from .launch_config import merge_launch_config
 
 logger = logging.getLogger(__name__)
 
@@ -130,7 +132,7 @@ class UserDataService:
         logger.debug(f"Started play session {session_id} for game {game_id} via {store_name}")
         return session_id
 
-    def get_launch_config(self, game_id: str) -> Optional[Dict[str, Any]]:
+    def get_launch_config(self, game_id: str) -> dict[str, Any] | None:
         """Get per-game launch configuration.
 
         Returns:
@@ -147,7 +149,7 @@ class UserDataService:
         except (json.JSONDecodeError, TypeError):
             return None
 
-    def set_launch_config(self, game_id: str, config: Optional[Dict[str, Any]]) -> None:
+    def set_launch_config(self, game_id: str, config: dict[str, Any] | None) -> None:
         """Set per-game launch configuration.
 
         Args:
@@ -169,6 +171,39 @@ class UserDataService:
 
         if game_id in self._games_cache:
             self._games_cache[game_id].launch_config = user_data.launch_config or ""
+
+    def update_launch_config(
+        self,
+        game_id: str,
+        changes: dict[str, Any],
+        removed: Iterable[str] = (),
+        *,
+        by_settings: bool = False,
+    ) -> dict[str, Any]:
+        """Merge changes into the stored launch config in one session; an empty result clears it."""
+        import json
+
+        session = self.database.get_session()
+        user_data = get_or_create_user_data(session, game_id)
+        current: dict[str, Any] = {}
+        if user_data.launch_config:
+            try:
+                loaded = json.loads(user_data.launch_config)
+            except (json.JSONDecodeError, TypeError):
+                logger.warning("Launch config of %s is not JSON; starting from empty", game_id[:8])
+            else:
+                current = loaded if isinstance(loaded, dict) else {}
+        try:
+            merged = merge_launch_config(current, changes, removed, by_settings=by_settings)
+        except ValueError:
+            session.rollback()
+            raise
+        user_data.launch_config = json.dumps(merged, separators=(",", ":")) if merged else None
+        session.commit()
+
+        if game_id in self._games_cache:
+            self._games_cache[game_id].launch_config = user_data.launch_config or ""
+        return merged
 
     def end_play_session(self, session_id: int) -> None:
         """End a play session by recording the end time.
@@ -196,7 +231,7 @@ class UserDataService:
         game_id: str,
         store_name: str,
         playtime_minutes: int,
-        last_played: Optional[datetime] = None,
+        last_played: datetime | None = None,
         source: str = "import",
     ) -> None:
         """Import playtime data from a store plugin.

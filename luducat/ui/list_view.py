@@ -11,6 +11,7 @@ Shows comprehensive information about the selected game with tabbed interface:
 - Notes: User notes
 """
 
+import json
 import logging
 from typing import Any
 
@@ -57,6 +58,8 @@ from ..core.constants import (
     PROTONDB_TIER_LABELS,
     STEAM_DECK_LABELS,
 )
+from ..core.launch_config import settings_owns
+from ..core.launch_route import KIND_PLATFORM, SOURCE_PER_GAME
 from ..core.plugin_manager import PluginManager
 from ..utils.icons import load_tinted_icon
 from ..utils.image_cache import ImageCache, get_hero_cache, get_screenshot_cache
@@ -1327,7 +1330,7 @@ class ListView(QWidget):
     view_screenshots_requested = Signal(str, int)  # game_id, screenshot_index
     notes_changed = Signal(str, str)  # game_id, notes_text
     platform_changed = Signal(str, str)  # game_id, platform_id
-    settings_changed = Signal(str, dict)  # game_id, launch_config_dict
+    settings_changed = Signal(str, dict, list)  # game_id, keys set, keys removed
     filter_developer_requested = Signal(list)   # [developer_name]
     filter_publisher_requested = Signal(list)   # [publisher_name]
     filter_genre_requested = Signal(list)       # [genre_name]
@@ -2189,12 +2192,6 @@ class ListView(QWidget):
             if env:
                 config["environment"] = env
 
-        # Preserve Wine-specific fields set via exe selection dialog
-        if self._saved_launch_config:
-            for key in ("wine_exe", "wine_binary"):
-                if key in self._saved_launch_config and key not in config:
-                    config[key] = self._saved_launch_config[key]
-
         # Wine per-game overrides
         if self.wine_options_group.isVisible():
             rt_data = self.wine_runtime_combo.currentData()
@@ -2214,11 +2211,22 @@ class ListView(QWidget):
             if debug_val != "default":
                 config["wine_winedebug"] = debug_val
 
+        # The tab sends only its own keys: what it shows, and what it shows empty.
+        # The pickers' keys (executable, wine_exe) stay as stored.
+        removed = sorted(
+            key for key in self._saved_launch_config
+            if settings_owns(key) and key not in config
+        )
+        # The view takes the stored result back through apply_launch_config; updating it here first
+        # would make a second Save after a failed write forget what to clear.
+        self.settings_changed.emit(self._game.get("id", ""), config, removed)
+
+    def apply_launch_config(self, game_id: str, config: dict[str, Any]) -> None:
+        if not self._game or self._game.get("id") != game_id:
+            return
         self._saved_launch_config = dict(config)
-        self.settings_changed.emit(self._game.get("id", ""), config)
-        # Refresh launch buttons to reflect runner/platform override
-        stores = self._game.get("stores", [])
-        self._update_launch_buttons(stores, self._game)
+        self._game["launch_config"] = json.dumps(config, separators=(",", ":")) if config else ""
+        self._update_launch_buttons(self._game.get("stores", []), self._game)
 
     def _on_settings_reset(self) -> None:
         """Revert settings widgets to last saved values."""
@@ -3206,7 +3214,6 @@ class ListView(QWidget):
             <head>
                 <style>
                     body {{
-                        font-family: sans-serif;
                         color: {text_color};
                         margin: 0;
                         padding: 0;
@@ -3249,7 +3256,6 @@ class ListView(QWidget):
             <head>
                 <style>
                     body {{
-                        font-family: sans-serif;
                         color: {text_color};
                         margin: 0;
                         padding: 0;
@@ -3285,22 +3291,21 @@ class ListView(QWidget):
         if not stores:
             return
 
-        # Check per-game runner/platform override
+        # The game's own route, from the same function launch_game follows
+        # (Ada's review 2026-12-09, F1 and F2).
         override_label = None
-        if game and self._platform_manager:
-            lc = getattr(self, "_saved_launch_config", None)
-            if not lc and game.get("launch_config"):
-                import json as _json
-                try:
-                    lc = _json.loads(game["launch_config"])
-                except (ValueError, TypeError):
-                    lc = {}
-            if lc:
-                runner_name = lc.get("runner", "")
-                if runner_name:
-                    runner = self._platform_manager.get_runner(runner_name)
-                    if runner:
-                        override_label = runner.display_name or runner_name.capitalize()
+        override_is_platform = False
+        override_usable = True
+        if game and self._platform_manager and game.get("id"):
+            first_store = stores[0]
+            route = self._platform_manager.route_for(
+                game["id"], first_store, (game.get("store_app_ids") or {}).get(first_store, ""),
+                per_game_only=True,
+            )
+            if route.source == SOURCE_PER_GAME:
+                override_label = route.display
+                override_is_platform = route.kind == KIND_PLATFORM
+                override_usable = route.usable
 
         # Priority order for default store selection
         default = getattr(self, "_default_store", "")
@@ -3367,7 +3372,8 @@ class ListView(QWidget):
             # Single store - simple button
             display_name = PluginManager.get_store_display_name(primary_store)
             if override_label:
-                if primary_installed:
+                # A platform runs the game itself; the store's install state does not apply.
+                if primary_installed or override_is_platform:
                     btn = QPushButton(
                         _("Play (via {runner})").format(runner=override_label)
                     )
@@ -3387,7 +3393,10 @@ class ListView(QWidget):
                 btn = QPushButton(_("Install ({name})").format(name=display_name))
                 btn.setObjectName("launchButtonInstall")
                 btn.clicked.connect(lambda checked, s=primary_store: self._on_install_clicked(s))
-            if not override_label and not primary_launchable and not primary_installed:
+            if override_label and not override_usable:
+                btn.setEnabled(False)
+                btn.setToolTip(_("{name} was not found").format(name=override_label))
+            elif not override_label and not primary_launchable and not primary_installed:
                 btn.setEnabled(False)
                 btn.setToolTip(_("No compatible launcher available for this store"))
             else:
@@ -3405,7 +3414,7 @@ class ListView(QWidget):
             display_name = PluginManager.get_store_display_name(primary_store)
             btn = QToolButton()
             if override_label:
-                if primary_installed:
+                if primary_installed or override_is_platform:
                     btn.setText(
                         _("Play (via {runner})").format(runner=override_label)
                     )
@@ -3434,6 +3443,9 @@ class ListView(QWidget):
                 else _("Open the {name} install page").format(name=display_name)
             )
             btn.setToolTip(tooltip if tooltip else fallback)
+            if override_label and not override_usable:
+                btn.setEnabled(False)
+                btn.setToolTip(_("{name} was not found").format(name=override_label))
 
             # Dropdown menu with runner awareness
             menu = QMenu(btn)

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Optional
 
 from PySide6.QtCore import (
     QAbstractListModel,
@@ -34,6 +33,7 @@ from PySide6.QtWidgets import (
     QStyledItemDelegate,
     QStyleOptionViewItem,
 )
+from sqlalchemy.exc import SQLAlchemyError
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +45,7 @@ except NameError:
 
 # -- Helpers --
 
-def _format_bytes(n: Optional[int]) -> str:
+def _format_bytes(n: int | None) -> str:
     """Human-readable byte size."""
     if n is None or n < 0:
         return "?"
@@ -56,6 +56,50 @@ def _format_bytes(n: Optional[int]) -> str:
     if n < 1024 * 1024 * 1024:
         return f"{n / (1024 * 1024):.1f} MB"
     return f"{n / (1024 * 1024 * 1024):.2f} GB"
+
+
+def status_label(status: str, phase: str | None) -> str:
+    """User-facing name of a group or file status.
+
+    The checksum pass after the last byte keeps the row DOWNLOADING;
+    its phase names what is actually happening.
+    """
+    if status == "DOWNLOADING" and phase == "verifying":
+        return _("Checksumming")
+    labels = {
+        "RESOLVING": _("Resolving..."),
+        "COMPLETED": _("Done"),
+        "DOWNLOADING": _("Downloading"),
+        "PAUSED": _("Paused"),
+        "PENDING": _("Queued"),
+        "FAILED": _("Failed"),
+        "CANCELLED": _("Cancelled"),
+    }
+    return labels.get(status, _("Queued"))
+
+
+def group_tooltip(group: dict, downloads: list[dict]) -> str:
+    lines = [
+        status_label(group.get("status", ""), group.get("phase")),
+        _("{done} of {total} files").format(
+            done=group.get("files_completed", 0) or 0,
+            total=group.get("file_count", 0) or 0),
+    ]
+    for d in downloads:
+        if d.get("status") != "DOWNLOADING":
+            continue
+        name = d.get("filename") or ""
+        if d.get("phase") == "verifying":
+            lines.append(_("{name}: checksumming").format(name=name))
+            continue
+        done = d.get("bytes_downloaded") or 0
+        total = d.get("bytes_total") or 0
+        if total > 0:
+            lines.append(_("{name}: {percent}%").format(
+                name=name, percent=min(100, done * 100 // total)))
+        else:
+            lines.append(f"{name}: {_format_bytes(done)}")
+    return "\n".join(lines)
 
 
 def _format_speed(bps: float) -> str:
@@ -116,6 +160,11 @@ class DownloadListModel(QAbstractListModel):
         self._prev_bytes: dict[str, int] = {}
         self._speeds: dict[str, float] = {}
         self._last_refresh: float = 0.0
+        self._details_fn = None
+
+    def set_details_provider(self, fn) -> None:
+        """fn(group_id) -> {"downloads": [...]}, read when a tooltip opens."""
+        self._details_fn = fn
 
     def flags(self, index: QModelIndex) -> Qt.ItemFlag:
         default = super().flags(index)
@@ -157,7 +206,7 @@ class DownloadListModel(QAbstractListModel):
             return False
         return True
 
-    def rowCount(self, parent=QModelIndex()) -> int:
+    def rowCount(self, parent: QModelIndex | None = None) -> int:
         return len(self._groups)
 
     def data(self, index: QModelIndex, role=Qt.ItemDataRole.DisplayRole):
@@ -181,16 +230,21 @@ class DownloadListModel(QAbstractListModel):
             remaining = total - downloaded
             return _format_eta(speed, remaining)
         if role == Qt.ItemDataRole.ToolTipRole:
-            status = group.get("status", "")
-            dl = _format_bytes(group.get("downloaded_bytes"))
-            total = _format_bytes(group.get("total_bytes"))
-            fc = group.get("files_completed", 0)
-            ft = group.get("file_count", 0)
-            return f"{status} \u2014 {dl} / {total} \u2014 {fc}/{ft} files"
+            downloads: list[dict] = []
+            if self._details_fn is not None:
+                try:
+                    downloads = self._details_fn(group["id"]).get(
+                        "downloads", [])
+                except (RuntimeError, SQLAlchemyError) as e:
+                    # Manager torn down while the window lives on, or the
+                    # database busy under a worker's commit
+                    logger.debug("No file list for the tooltip: %s", e)
+                    downloads = []
+            return group_tooltip(group, downloads)
 
         return None
 
-    def group_at(self, row: int) -> Optional[dict]:
+    def group_at(self, row: int) -> dict | None:
         if 0 <= row < len(self._groups):
             return self._groups[row]
         return None
@@ -362,8 +416,9 @@ class GameRowDelegate(QStyledItemDelegate):
 
         # -- Store badge (wider rect to avoid text clipping) --
         badge_y = y + (ROW_HEIGHT - BADGE_DRAW_SIZE) // 2
-        from luducat.ui.badge_painter import draw_store_icon_badge
         from PySide6.QtCore import QRect as _QRect
+
+        from luducat.ui.badge_painter import draw_store_icon_badge
         badge_rect = _QRect(
             int(x), badge_y, BADGE_WIDTH, BADGE_DRAW_SIZE,
         )
@@ -406,16 +461,7 @@ class GameRowDelegate(QStyledItemDelegate):
         text_w = rect.right() - PADDING - text_x
 
         # Status text (right-aligned in title row)
-        _status_texts = {
-            "RESOLVING": _("Resolving..."),
-            "COMPLETED": _("Done"),
-            "DOWNLOADING": _("Downloading"),
-            "PAUSED": _("Paused"),
-            "PENDING": _("Queued"),
-            "FAILED": _("Failed"),
-            "CANCELLED": _("Cancelled"),
-        }
-        status_text = _status_texts.get(status, _("Queued"))
+        status_text = status_label(status, group.get("phase"))
         has_accent = status not in ("PAUSED", "PENDING")
 
         status_font = QFont(painter.font())

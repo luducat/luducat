@@ -25,10 +25,11 @@ import logging
 import os
 import platform
 import shutil
-import subprocess
-from dataclasses import dataclass, field
+import signal
+import subprocess  # nosec B404
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -64,21 +65,21 @@ class AppSearchResult:
             ``"heroic-handler.desktop"``), if queried and found.
         sandbox_info: Extra sandbox metadata (Flatpak permissions, etc.).
     """
-    path: Optional[Path]
+    path: Path | None
     install_type: str
     virtualized: bool
     name_hint: str
-    flatpak_id: Optional[str] = None
-    version: Optional[str] = None
-    url_handler: Optional[str] = None
-    sandbox_info: Optional[dict] = None
+    flatpak_id: str | None = None
+    version: str | None = None
+    url_handler: str | None = None
+    sandbox_info: dict | None = None
 
 
 # =============================================================================
 # Finder Registry
 # =============================================================================
 
-_finders: Dict[str, Callable] = {}
+_finders: dict[str, Callable] = {}
 
 
 def register_finder(name: str, finder_func: Callable) -> None:
@@ -104,11 +105,11 @@ def register_finder(name: str, finder_func: Callable) -> None:
 def find_application(
     name_hints: list,
     *,
-    platform_name: Optional[str] = None,
-    extra_search_dirs: Optional[List[Path]] = None,
-    flatpak_ids: Optional[List[str]] = None,
+    platform_name: str | None = None,
+    extra_search_dirs: list[Path] | None = None,
+    flatpak_ids: list[str] | None = None,
     include_url_handler: bool = False,
-) -> List[AppSearchResult]:
+) -> list[AppSearchResult]:
     """Find installed instances of an application.
 
     Searches the system using platform-appropriate strategies (PATH lookup,
@@ -134,7 +135,7 @@ def find_application(
         List of :class:`AppSearchResult` sorted by detection priority.
     """
     system = platform_name or platform.system()
-    results: List[AppSearchResult] = []
+    results: list[AppSearchResult] = []
     seen_paths: set = set()
 
     def _add(r: AppSearchResult) -> None:
@@ -176,8 +177,8 @@ def find_application(
 
 
 def find_wine_binary(
-    extra_search_dirs: Optional[List[Path]] = None,
-) -> List[AppSearchResult]:
+    extra_search_dirs: list[Path] | None = None,
+) -> list[AppSearchResult]:
     """Find Wine binary installations.
 
     Searches common Wine locations across platforms. Useful for runner
@@ -190,7 +191,7 @@ def find_wine_binary(
         List of :class:`AppSearchResult` for each Wine binary found.
     """
     system = platform.system()
-    results: List[AppSearchResult] = []
+    results: list[AppSearchResult] = []
     seen: set = set()
 
     def _add(r: AppSearchResult) -> None:
@@ -288,7 +289,7 @@ def find_wine_binary(
     return results
 
 
-def find_url_handler(scheme: str) -> Optional[str]:
+def find_url_handler(scheme: str) -> str | None:
     """Query the system for a URL scheme handler.
 
     Args:
@@ -316,7 +317,7 @@ def find_url_handler(scheme: str) -> Optional[str]:
 
 def _find_linux(
     name_hints: list,
-    flatpak_ids: Optional[List[str]],
+    flatpak_ids: list[str] | None,
     include_url_handler: bool,
     add: Callable,
 ) -> None:
@@ -371,7 +372,7 @@ def _find_appimages(name_hints: list, add: Callable) -> None:
         home,
     ]
 
-    candidates: List[tuple] = []  # (path, hint)
+    candidates: list[tuple] = []  # (path, hint)
 
     for search_dir in search_dirs:
         if not search_dir.is_dir():
@@ -389,7 +390,7 @@ def _find_appimages(name_hints: list, add: Callable) -> None:
             continue
 
     # Filter to executable files, sort by mtime (newest first)
-    valid: List[tuple] = []
+    valid: list[tuple] = []
     for p, hint in candidates:
         try:
             st = p.stat()
@@ -411,7 +412,41 @@ def _find_appimages(name_hints: list, add: Callable) -> None:
         ))
 
 
-def _find_flatpak(flatpak_ids: List[str], add: Callable) -> None:
+def _run_query(cmd: list[str]) -> subprocess.CompletedProcess | None:
+    """Run a short system query; None if it is missing, fails to start or times out.
+
+    It gets its own session so a timeout kills what it started: xdg-mime
+    is a shell script whose helpers outlive a plain kill.
+    """
+    try:
+        proc = subprocess.Popen(  # nosec B603 - argv from this module
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=os.name == "posix",
+        )
+    except OSError as e:
+        logger.debug("Query %s could not start: %s", cmd[0], e)
+        return None
+    try:
+        stdout, stderr = proc.communicate(timeout=_SUBPROCESS_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+        proc.communicate()
+        logger.warning(
+            "Query timed out after %ss and was killed: %s",
+            _SUBPROCESS_TIMEOUT, " ".join(cmd),
+        )
+        return None
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+
+
+def _find_flatpak(flatpak_ids: list[str], add: Callable) -> None:
     """Check for installed Flatpak applications."""
     # Quick check: does the Flatpak data directory exist?
     for fid in flatpak_ids:
@@ -426,36 +461,20 @@ def _find_flatpak(flatpak_ids: List[str], add: Callable) -> None:
             continue
 
         # If no data dir, try flatpak list (heavier)
-        try:
-            result = subprocess.run(
-                ["flatpak", "list", "--app", "--columns=application"],
-                capture_output=True, text=True,
-                timeout=_SUBPROCESS_TIMEOUT,
-            )
-            if result.returncode == 0 and fid in result.stdout:
-                add(AppSearchResult(
-                    path=None, install_type="flatpak", virtualized=True,
-                    name_hint=f"{fid} (Flatpak)",
-                    flatpak_id=fid,
-                ))
-        except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
-            pass
+        result = _run_query(["flatpak", "list", "--app", "--columns=application"])
+        if result and result.returncode == 0 and fid in result.stdout.split():
+            add(AppSearchResult(
+                path=None, install_type="flatpak", virtualized=True,
+                name_hint=f"{fid} (Flatpak)",
+                flatpak_id=fid,
+            ))
 
 
-def _query_xdg_mime_handler(scheme: str) -> Optional[str]:
+def _query_xdg_mime_handler(scheme: str) -> str | None:
     """Query xdg-mime for a URL scheme handler on Linux."""
-    try:
-        result = subprocess.run(
-            ["xdg-mime", "query", "default", f"x-scheme-handler/{scheme}"],
-            capture_output=True, text=True,
-            timeout=_SUBPROCESS_TIMEOUT,
-        )
-        handler = result.stdout.strip()
-        if handler:
-            return handler
-    except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
-        pass
-    return None
+    result = _run_query(["xdg-mime", "query", "default", f"x-scheme-handler/{scheme}"])
+    handler = result.stdout.strip() if result else ""
+    return handler or None
 
 
 # =============================================================================
@@ -606,7 +625,7 @@ def _find_windows_registry(name_hints: list, add: Callable) -> None:
             ))
 
 
-def _query_windows_protocol_handler(scheme: str) -> Optional[Path]:
+def _query_windows_protocol_handler(scheme: str) -> Path | None:
     """Query Windows registry for a URL protocol handler."""
     try:
         import winreg
@@ -623,7 +642,7 @@ def _query_windows_protocol_handler(scheme: str) -> Optional[Path]:
         return None
 
     cmd_str = str(cmd).strip()
-    exe_path: Optional[str] = None
+    exe_path: str | None = None
 
     if cmd_str.startswith('"'):
         closing = cmd_str.find('"', 1)
@@ -639,7 +658,7 @@ def _query_windows_protocol_handler(scheme: str) -> Optional[Path]:
     return None
 
 
-def _query_windows_url_handler(scheme: str) -> Optional[str]:
+def _query_windows_url_handler(scheme: str) -> str | None:
     """Query Windows for URL handler (returns command string)."""
     try:
         import winreg
@@ -709,38 +728,25 @@ def _find_macos_bundles(name_hints: list, add: Callable) -> None:
 def _find_macos_spotlight(name_hints: list, add: Callable) -> None:
     """Use Spotlight (mdfind) to locate applications on macOS."""
     for hint in name_hints:
-        try:
-            result = subprocess.run(
-                [
-                    "mdfind",
-                    f'kMDItemKind == "Application" && kMDItemDisplayName == "*{hint}*"',
-                ],
-                capture_output=True, text=True,
-                timeout=_SUBPROCESS_TIMEOUT,
-            )
-            if result.returncode == 0:
-                for line in result.stdout.strip().splitlines():
-                    p = Path(line.strip())
-                    if p.exists():
-                        add(AppSearchResult(
-                            path=p, install_type="bundle",
-                            virtualized=False,
-                            name_hint=f"{p.stem} (Spotlight)",
-                        ))
-        except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
-            pass
+        result = _run_query([
+            "mdfind",
+            f'kMDItemKind == "Application" && kMDItemDisplayName == "*{hint}*"',
+        ])
+        if result and result.returncode == 0:
+            for line in result.stdout.strip().splitlines():
+                p = Path(line.strip())
+                if p.exists():
+                    add(AppSearchResult(
+                        path=p, install_type="bundle",
+                        virtualized=False,
+                        name_hint=f"{p.stem} (Spotlight)",
+                    ))
 
 
-def _query_macos_url_handler(scheme: str) -> Optional[str]:
+def _query_macos_url_handler(scheme: str) -> str | None:
     """Query macOS for a URL scheme handler using AppleScript."""
-    # This is best-effort; Launch Services is hard to query from CLI
-    try:
-        # Use plutil/defaults to check URL handlers, but there's no clean CLI
-        # for this. Returning None is acceptable — macOS URL handlers work
-        # at the OS level and don't need pre-verification.
-        pass
-    except Exception:
-        pass
+    # Launch Services has no clean CLI query; macOS resolves URL handlers
+    # itself at open time, so no pre-verification is needed.
     return None
 
 

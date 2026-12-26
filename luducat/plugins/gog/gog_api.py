@@ -8,10 +8,10 @@ Handles authenticated and public API requests to GOG.
 
 import logging
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
-from luducat.plugins.sdk.network import RequestException
 from luducat.plugins.sdk.constants import USER_AGENT
+from luducat.plugins.sdk.network import RequestException
 
 logger = logging.getLogger(__name__)
 
@@ -73,16 +73,16 @@ class GogApiClient:
         """
         self.plugin = plugin
         self._http = http_client
-        self._request_times: List[float] = []
+        self._request_times: list[float] = []
         # Cookies rotate only per browser session, not per request. A
         # library-scale audit scan calls has_cookies + _build_cookie_header
         # for every game; without this cache each call hit the keyring
         # three times, and a flaky secret service ("failed to create the
         # collection") dropped enough of those to fail games. None = not
         # yet read; {} = read and empty (no keyring re-hit).
-        self._cookie_cache: Optional[Dict[str, str]] = None
+        self._cookie_cache: dict[str, str] | None = None
 
-    def _get_cookies(self) -> Dict[str, str]:
+    def _get_cookies(self) -> dict[str, str]:
         """Get stored cookies, reading the keyring at most once per session."""
         if self._cookie_cache is not None:
             return self._cookie_cache
@@ -110,7 +110,7 @@ class GogApiClient:
         """
         self._cookie_cache = None
 
-    def store_cookies(self, cookies: Dict[str, str]) -> None:
+    def store_cookies(self, cookies: dict[str, str]) -> None:
         """Store authentication cookies
 
         Args:
@@ -163,7 +163,7 @@ class GogApiClient:
                 time.sleep(sleep_time)
         self._request_times.append(time.time())
 
-    def get_user_data(self, user_id: str) -> Optional[Dict[str, Any]]:
+    def get_user_data(self, user_id: str) -> dict[str, Any] | None:
         """Fetch user profile from users.gog.com.
 
         Args:
@@ -194,7 +194,7 @@ class GogApiClient:
 
             data = response.json()
             if data.get("id"):
-                logger.info("Got user data for: %s", data.get("username", "unknown"))
+                logger.info("Got GOG user data")
                 return data
             logger.warning("User data response has no id field")
             return None
@@ -203,7 +203,7 @@ class GogApiClient:
             logger.error("Error fetching user data: %s", e)
             return None
 
-    def get_user_data_by_cookie(self) -> Optional[Dict[str, Any]]:
+    def get_user_data_by_cookie(self) -> dict[str, Any] | None:
         """Discover user profile using only cookies.
 
         Uses the old userData.json endpoint which returns userId
@@ -232,9 +232,9 @@ class GogApiClient:
 
     async def get_owned_games(
         self,
-        status_callback: Optional[Any] = None,
-        cancel_check: Optional[Any] = None,
-    ) -> Tuple[List[int], List[Dict[str, Any]], Dict[str, str], bool]:
+        status_callback: Any | None = None,
+        cancel_check: Any | None = None,
+    ) -> tuple[list[int], list[dict[str, Any]], dict[str, str], bool]:
         """(owned_ids, product_dicts, tag_id_to_name, complete) from getFilteredProducts.
         complete is False when the page walk was cancelled: the lists then hold what
         was fetched so far and are not the library. Raises GogApiError."""
@@ -248,7 +248,7 @@ class GogApiClient:
 
         owned_ids = []
         product_dicts = []
-        tag_id_to_name: Dict[str, str] = {}
+        tag_id_to_name: dict[str, str] = {}
         complete = True
 
         try:
@@ -339,7 +339,7 @@ class GogApiClient:
         return data is not None and data.get("isLoggedIn", False)
 
     # Keep old methods for compatibility (they now do nothing)
-    async def exchange_code(self, auth_code: str, redirect_uri: str = None) -> Dict[str, Any]:
+    async def exchange_code(self, auth_code: str, redirect_uri: str = None) -> dict[str, Any]:
         """Legacy method - now uses cookies instead"""
         logger.warning("exchange_code called but cookie auth is now used")
         return {}
@@ -348,7 +348,7 @@ class GogApiClient:
         """Legacy method - cookies don't need refresh"""
         return self.has_cookies()
 
-    async def get_game_details(self, product_id: str) -> Optional[Dict[str, Any]]:
+    async def get_game_details(self, product_id: str) -> dict[str, Any] | None:
         """Get detailed game information including downloads
 
         Uses GOG's gameDetails endpoint to get installer/patch/extra info.
@@ -415,7 +415,7 @@ class GogApiClient:
             logger.error(f"Network error fetching game details: {e}")
             raise GogApiError(f"Network error: {e}") from e
 
-    def _parse_game_details(self, data: Dict[str, Any]) -> Dict[str, Any]:
+    def _parse_game_details(self, data: dict[str, Any]) -> dict[str, Any]:
         """Parse GOG's gameDetails response into normalized structure.
 
         GOG's ``embed.gog.com/account/gameDetails/{id}.json`` returns
@@ -429,7 +429,7 @@ class GogApiClient:
 
         Extras use the same ``manualUrl`` field for the download path.
         """
-        result: Dict[str, Any] = {
+        result: dict[str, Any] = {
             "title": data.get("title", "Unknown"),
             "slug": data.get("slug", ""),
             "gogid": data.get("id"),
@@ -551,7 +551,7 @@ class GogApiClient:
     def _parse_extras(
         raw_extras: list,
         target: list[dict],
-        dlc_title: Optional[str] = None,
+        dlc_title: str | None = None,
     ) -> None:
         """Parse extras from a gameDetails response into the target list."""
         for extra in raw_extras:
@@ -576,7 +576,7 @@ class GogApiClient:
                 "downlink": dl_url,
             })
 
-    async def get_product_metadata(self, gogid: int) -> Optional[Dict[str, Any]]:
+    async def get_product_metadata(self, gogid: int) -> dict[str, Any] | None:
         """Fetch full product metadata from GOG's public products API.
 
         No authentication required. Returns description, screenshots, downloads,
@@ -620,7 +620,7 @@ class GogApiClient:
             logger.warning(f"Error parsing product {gogid}: {e}")
             return None
 
-    def _parse_product_metadata(self, data: Dict[str, Any]) -> Dict[str, Any]:
+    def _parse_product_metadata(self, data: dict[str, Any]) -> dict[str, Any]:
         """Parse GOG products API response into a flat metadata dict."""
         images = data.get("images", {})
         desc = data.get("description", {})
@@ -723,7 +723,7 @@ class GogApiClient:
 
     async def fetch_catalog_for_game(
         self, gogid: int, title: str
-    ) -> Optional[Dict[str, Any]]:
+    ) -> dict[str, Any] | None:
         """Fetch game data from GOG's public catalog API (Tier 3 gap-filler).
 
         Searches by title and matches on GOG ID. No auth required.
@@ -776,7 +776,7 @@ class GogApiClient:
             logger.warning(f"Error parsing catalog for {gogid}: {e}")
             return None
 
-    def _parse_catalog_product(self, product: Dict[str, Any]) -> Dict[str, Any]:
+    def _parse_catalog_product(self, product: dict[str, Any]) -> dict[str, Any]:
         """Parse a catalog API product into a flat metadata dict.
 
         Extracts ALL useful fields from the catalog API response.
@@ -888,7 +888,7 @@ class GogApiClient:
         }
 
     @staticmethod
-    def _get_catalog_headers() -> Dict[str, str]:
+    def _get_catalog_headers() -> dict[str, str]:
         """Browser-like headers for catalog API requests.
 
         Simulates a real Chrome XHR from gog.com to avoid blocks.
@@ -916,9 +916,9 @@ class GogApiClient:
 
     async def fetch_full_catalog(
         self,
-        status_callback: Optional[Any] = None,
-        cancel_check: Optional[Any] = None,
-    ) -> Tuple[Dict[int, Dict[str, Any]], bool]:
+        status_callback: Any | None = None,
+        cancel_check: Any | None = None,
+    ) -> tuple[dict[int, dict[str, Any]], bool]:
         """(catalog, complete): every "game" and "pack" product keyed by GOG id, and
         whether every page was read. A cancelled, failed or interrupted walk returns
         what it has with complete=False, and owned games missing from it are not delisted."""
@@ -929,7 +929,7 @@ class GogApiClient:
         if cookie_header:
             headers["Cookie"] = cookie_header
 
-        catalog: Dict[int, Dict[str, Any]] = {}
+        catalog: dict[int, dict[str, Any]] = {}
         page = 1
         total_pages = 1
         complete = False
@@ -994,7 +994,7 @@ class GogApiClient:
         logger.info(f"Catalog scan {state}: {len(catalog)} products fetched")
         return catalog, complete
 
-    async def resolve_download_link(self, downlink: str) -> Optional[str]:
+    async def resolve_download_link(self, downlink: str) -> str | None:
         """Resolve a GOG downlink to the actual download URL
 
         GOG's downlinks redirect to CDN URLs with tokens.
@@ -1039,8 +1039,8 @@ class GogApiClient:
                 try:
                     data = response.json()
                     return data.get("downlink") or data.get("url")
-                except Exception:
-                    pass
+                except (ValueError, AttributeError) as e:
+                    logger.debug("Downlink response is not the expected JSON: %s", e)
 
             if response.status_code == 403:
                 detail = response.text[:200].strip()

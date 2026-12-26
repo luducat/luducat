@@ -10,6 +10,6 @@ Provides integration with GOG.com game library via:
 Future: GOG API authentication for owned games detection
 """
 
-from .store import GogStore, GogdbImportRequired, GogdbImportRecommended
+from .store import GogdbImportRecommended, GogdbImportRequired, GogStore
 
 __all__ = ["GogStore", "GogdbImportRequired", "GogdbImportRecommended"]

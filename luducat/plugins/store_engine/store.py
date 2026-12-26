@@ -14,18 +14,24 @@ import re
 import sqlite3
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
-from urllib.parse import quote, urlencode, urlparse, parse_qs
+from typing import Any
+from urllib.parse import urlparse
 
 from luducat.plugins.base import AbstractGameStore, AuthenticationError, Game, Lookup
+from luducat.plugins.sdk.cookies import get_browser_cookie_manager
 from luducat.plugins.sdk.lookup import ON_MISS_MAX_WAIT_SECONDS
 from luducat.plugins.sdk.network import HTTPError, is_online
-from luducat.plugins.sdk.cookies import get_browser_cookie_manager
 
-from .engine import Ruleset, load_rulesets, extract_json_path, apply_field_spec, absolutize_html_urls
-from .backends import html as html_backend
 from .backends import api as api_backend
+from .backends import html as html_backend
+from .engine import (
+    Ruleset,
+    absolutize_html_urls,
+    apply_field_spec,
+    load_rulesets,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +69,7 @@ class EngineDatabase:
 
     def __init__(self, db_path: Path):
         self._path = db_path
-        self._conn: Optional[sqlite3.Connection] = None
+        self._conn: sqlite3.Connection | None = None
         self._lock = threading.RLock()
 
     def _ensure_db(self) -> sqlite3.Connection:
@@ -104,7 +110,7 @@ class EngineDatabase:
             )
             conn.commit()
 
-    def get_game(self, app_id: str) -> Optional[dict]:
+    def get_game(self, app_id: str) -> dict | None:
         from luducat.core.json_compat import json
         with self._lock:
             row = self._ensure_db().execute(
@@ -118,12 +124,12 @@ class EngineDatabase:
         meta["title"] = row[1]
         return meta
 
-    def get_all_app_ids(self) -> List[str]:
+    def get_all_app_ids(self) -> list[str]:
         with self._lock:
             rows = self._ensure_db().execute("SELECT app_id FROM games").fetchall()
         return [r[0] for r in rows]
 
-    def get_all_games(self) -> List[dict]:
+    def get_all_games(self) -> list[dict]:
         from luducat.core.json_compat import json
         with self._lock:
             rows = self._ensure_db().execute(
@@ -137,7 +143,7 @@ class EngineDatabase:
             results.append(meta)
         return results
 
-    def get_meta(self, key: str) -> Optional[str]:
+    def get_meta(self, key: str) -> str | None:
         with self._lock:
             row = self._ensure_db().execute(
                 "SELECT value FROM meta WHERE key=?", (key,)
@@ -178,7 +184,7 @@ class EngineDatabase:
             conn.commit()
         return len(rows)
 
-    def get_ids_needing_detail(self) -> List[str]:
+    def get_ids_needing_detail(self) -> list[str]:
         """Return app_ids where detail has not been fetched (or was cleared)."""
         with self._lock:
             rows = self._ensure_db().execute(
@@ -336,7 +342,7 @@ class VirtualStore(AbstractGameStore):
         self._cookie_auth_cache = (now, result)
         return result
 
-    def _get_auth_headers(self) -> Dict[str, str]:
+    def _get_auth_headers(self) -> dict[str, str]:
         """Build auth headers based on ruleset auth config."""
         auth = self._ruleset.auth
         auth_type = auth.get("type", "none")
@@ -373,7 +379,7 @@ class VirtualStore(AbstractGameStore):
 
         return headers
 
-    def _get_auth_cookies(self) -> Optional[dict]:
+    def _get_auth_cookies(self) -> dict | None:
         """Get cookies for authenticated requests.
 
         For browser_cookies/api_token: reads from browser cookie jar.
@@ -432,9 +438,9 @@ class VirtualStore(AbstractGameStore):
 
     async def fetch_user_games(
         self,
-        status_callback: Optional[Callable] = None,
-        cancel_check: Optional[Callable] = None,
-    ) -> List[str]:
+        status_callback: Callable | None = None,
+        cancel_check: Callable | None = None,
+    ) -> list[str]:
         """Fetch owned game IDs from the store."""
         library = self._ruleset.library
         backend_type = library.get("backend", "api")
@@ -501,9 +507,9 @@ class VirtualStore(AbstractGameStore):
     async def _fetch_library_html(
         self,
         library: dict,
-        status_callback: Optional[Callable],
-        cancel_check: Optional[Callable],
-    ) -> Tuple[List[dict], bool]:
+        status_callback: Callable | None,
+        cancel_check: Callable | None,
+    ) -> tuple[list[dict], bool]:
         """Fetch library pages using HTML backend."""
         pagination = library.get("pagination", {})
         pag_type = pagination.get("type", "page_param")
@@ -589,11 +595,10 @@ class VirtualStore(AbstractGameStore):
     async def _fetch_library_api(
         self,
         library: dict,
-        status_callback: Optional[Callable],
-        cancel_check: Optional[Callable],
-    ) -> Tuple[List[dict], bool]:
+        status_callback: Callable | None,
+        cancel_check: Callable | None,
+    ) -> tuple[list[dict], bool]:
         """Fetch library using API backend."""
-        from luducat.core.json_compat import json
 
         pagination = library.get("pagination", {})
         items_path = library.get("items_path", "")
@@ -613,8 +618,8 @@ class VirtualStore(AbstractGameStore):
                         "yes" if cookies else "no",
                         list(cookies.keys()) if cookies else [])
 
-        logger.info("[%s] request headers: %s", self.store_name,
-                    {k: (v[:20] + "..." if len(str(v)) > 20 else v) for k, v in headers.items()})
+        # Names only: even a cut value shows most of a bearer token.
+        logger.info("[%s] request headers: %s", self.store_name, sorted(headers))
 
         page = pagination.get("start", 1)
         while True:
@@ -694,11 +699,11 @@ class VirtualStore(AbstractGameStore):
 
     async def fetch_game_metadata(
         self,
-        app_ids: List[str],
+        app_ids: list[str],
         download_images: bool = True,
-        status_callback: Optional[Callable] = None,
-        cancel_check: Optional[Callable] = None,
-    ) -> List[Game]:
+        status_callback: Callable | None = None,
+        cancel_check: Callable | None = None,
+    ) -> list[Game]:
         """Fetch detailed metadata for given app IDs."""
         detail = self._ruleset.detail
         results = []
@@ -750,7 +755,7 @@ class VirtualStore(AbstractGameStore):
         app_id: str,
         game_data: dict,
         detail: dict,
-    ) -> Optional[dict]:
+    ) -> dict | None:
         """The HTTP client is synchronous; the sync pipeline awaits this wrapper."""
         return self._fetch_detail_sync(app_id, game_data, detail)
 
@@ -864,7 +869,7 @@ class VirtualStore(AbstractGameStore):
 
         return None
 
-    def _to_plugin_game(self, app_id: str, data: dict) -> Optional[Game]:
+    def _to_plugin_game(self, app_id: str, data: dict) -> Game | None:
         """Convert internal game dict to plugins.base.Game dataclass."""
         title = data.get("title", "")
         if not title:
@@ -951,7 +956,7 @@ class VirtualStore(AbstractGameStore):
         standardized names (``cover``, ``game_modes_detail``, …).
         Relative URLs are made absolute using the ruleset's homepage.
         """
-        out: Dict[str, Any] = {}
+        out: dict[str, Any] = {}
         homepage = self._ruleset.homepage.rstrip("/")
 
         # Cover priority: detail > library > already-normalized
@@ -1013,7 +1018,7 @@ class VirtualStore(AbstractGameStore):
             return homepage + url
         return url
 
-    def get_game_metadata(self, app_id: str) -> Optional[dict]:
+    def get_game_metadata(self, app_id: str) -> dict | None:
         """Get cached metadata for a single game."""
         data = self._db.get_game(app_id)
         return self._normalize_metadata(data) if data else None
@@ -1090,22 +1095,22 @@ class VirtualStore(AbstractGameStore):
                 self._title_index[nt] = row["app_id"]
         logger.debug("[%s] title index: %d entries", self.store_name, len(self._title_index))
 
-    def get_games_metadata_bulk(self, app_ids: List[str]) -> Dict[str, Dict[str, Any]]:
+    def get_games_metadata_bulk(self, app_ids: list[str]) -> dict[str, dict[str, Any]]:
         """Batch metadata from plugin DB (no HTTP)."""
-        results: Dict[str, Dict[str, Any]] = {}
+        results: dict[str, dict[str, Any]] = {}
         for app_id in app_ids:
             cached = self._db.get_game(app_id)
             if cached:
                 results[app_id] = self._normalize_metadata(cached)
         return results
 
-    def get_ids_needing_refetch(self) -> List[str]:
+    def get_ids_needing_refetch(self) -> list[str]:
         if not self._ruleset.detail:
             return []
         self._check_detail_fingerprint()
         return self._db.get_ids_needing_detail()
 
-    def resolve_by_title(self, normalized_title: str) -> Optional[dict]:
+    def resolve_by_title(self, normalized_title: str) -> dict | None:
         """Try to find a game in this store by normalized title.
 
         Used for cross-store enrichment: derives a slug from the title,
@@ -1200,7 +1205,7 @@ class VirtualStore(AbstractGameStore):
 
     def login_with_credentials(
         self, email: str, password: str,
-    ) -> Tuple[bool, str]:
+    ) -> tuple[bool, str]:
         """Direct HTTP login for bearer_redirect and form_login stores."""
         auth = self._ruleset.auth
         auth_type = auth.get("type", "")
@@ -1262,7 +1267,7 @@ class VirtualStore(AbstractGameStore):
             from luducat.core.json_compat import json
             self.set_credential("session_cookies", json.dumps(all_cookies))
             username = user_data.get("name", user_data.get("screen_name", ""))
-            logger.info("[%s] logged in as %s", self.store_name, username)
+            logger.info("[%s] logged in", self.store_name)
             return True, username
 
         except Exception as e:
@@ -1271,7 +1276,7 @@ class VirtualStore(AbstractGameStore):
 
     def _login_form_post(
         self, email: str, password: str,
-    ) -> Tuple[bool, str]:
+    ) -> tuple[bool, str]:
         """Form-based HTTP login (POST credentials, capture session cookies).
 
         1. GET homepage to establish session cookie
@@ -1333,7 +1338,7 @@ class VirtualStore(AbstractGameStore):
             logger.error("[%s] form login failed: %s", self.store_name, e)
             return False, str(e)
 
-    def verify_token(self) -> Tuple[bool, str]:
+    def verify_token(self) -> tuple[bool, str]:
         """Check if stored bearer token is still valid.
 
         Offline-safe: if network is unreachable and a token exists,
@@ -1369,7 +1374,7 @@ class VirtualStore(AbstractGameStore):
             logger.debug("[%s] verify failed (offline?): %s", self.store_name, e)
             return True, _("Token present (offline)")
 
-    def get_auth_status(self) -> Tuple[bool, str]:
+    def get_auth_status(self) -> tuple[bool, str]:
         """Return auth status with descriptive message for the config dialog."""
         auth_type = self._ruleset.auth.get("type", "none")
         if auth_type == "none":
@@ -1444,11 +1449,16 @@ class VirtualStore(AbstractGameStore):
 
     def _show_login_dialog(self) -> None:
         """Show email/password dialog and perform login."""
-        from PySide6.QtWidgets import (
-            QDialog, QVBoxLayout, QFormLayout, QLineEdit,
-            QDialogButtonBox, QMessageBox, QApplication,
-        )
         from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import (
+            QApplication,
+            QDialog,
+            QDialogButtonBox,
+            QFormLayout,
+            QLineEdit,
+            QMessageBox,
+            QVBoxLayout,
+        )
 
         parent = QApplication.activeWindow()
         dlg = QDialog(parent)
@@ -1522,7 +1532,7 @@ class VirtualStore(AbstractGameStore):
                             self.store_name, is_authenticated,
                         )
         except Exception:
-            pass
+            logger.debug("[%s] could not pass the auth status to open dialogs", self.store_name, exc_info=True)
 
     def get_login_config(self):
         """Browser login config for stores using browser_cookies auth."""
@@ -1549,6 +1559,7 @@ class VirtualStore(AbstractGameStore):
         if not login_config:
             return
         from PySide6.QtWidgets import QApplication
+
         from luducat.ui.dialogs.oauth_dialog import BrowserLoginDialog
 
         logger.debug("[%s] opening browser login dialog", self.store_name)
@@ -1587,8 +1598,8 @@ class StoreEngine(AbstractGameStore):
 
     def __init__(self, config_dir: Path, cache_dir: Path, data_dir: Path):
         super().__init__(config_dir, cache_dir, data_dir)
-        self._rulesets: List[Ruleset] = []
-        self._virtual_stores: List[VirtualStore] = []
+        self._rulesets: list[Ruleset] = []
+        self._virtual_stores: list[VirtualStore] = []
 
     @property
     def store_name(self) -> str:
@@ -1607,16 +1618,16 @@ class StoreEngine(AbstractGameStore):
     def is_authenticated(self) -> bool:
         return True
 
-    async def fetch_user_games(self, **kwargs) -> List[str]:
+    async def fetch_user_games(self, **kwargs) -> list[str]:
         return []
 
-    async def fetch_game_metadata(self, app_ids, **kwargs) -> List[Game]:
+    async def fetch_game_metadata(self, app_ids, **kwargs) -> list[Game]:
         return []
 
     def get_database_path(self) -> Path:
         return self.data_dir / "engine.db"
 
-    def get_store_instances(self) -> List[VirtualStore]:
+    def get_store_instances(self) -> list[VirtualStore]:
         """Load rulesets and create one VirtualStore per ruleset."""
         if self._virtual_stores:
             return self._virtual_stores

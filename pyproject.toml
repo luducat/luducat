@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "luducat"
-version = "0.8.6"
+version = "0.8.7"
 description = "Cross-platform game catalogue browser"
 readme = "README.md"
 license = {text = "GPL-3.0-or-later"}
@@ -97,6 +97,11 @@ builtins = ["_", "ngettext", "N_"]
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "C4"]
 ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# Plugin base classes: on_enable/on_disable/close/prepare_metadata are optional
+# lifecycle hooks with deliberate no-op defaults, not forgotten abstract methods.
+"luducat/plugins/base.py" = ["B027"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

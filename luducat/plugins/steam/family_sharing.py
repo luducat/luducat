@@ -14,13 +14,13 @@ sandboxing support (Flatpak, etc). Legacy systems still use localconfig.vdf.
 This module supports both for maximum compatibility.
 """
 
-from luducat.plugins.sdk.json import json
 import logging
 import platform
 from pathlib import Path
-from typing import List, Optional, Tuple
 
 import vdf
+
+from luducat.plugins.sdk.json import json
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 STEAM64_TO_STEAM3_OFFSET = 76561197960265728
 
 
-def find_steam_path(custom_path: Optional[str] = None) -> Optional[Path]:
+def find_steam_path(custom_path: str | None = None) -> Path | None:
     """Find the Steam installation directory.
 
     Args:
@@ -76,7 +76,7 @@ def find_steam_path(custom_path: Optional[str] = None) -> Optional[Path]:
     return None
 
 
-def get_localconfig_path(steam_path: Path, steam_id: str) -> Optional[Path]:
+def get_localconfig_path(steam_path: Path, steam_id: str) -> Path | None:
     """Get path to localconfig.vdf for a specific Steam user.
 
     Args:
@@ -96,7 +96,7 @@ def get_localconfig_path(steam_path: Path, steam_id: str) -> Optional[Path]:
     userdata_path = steam_path / "userdata" / str(steam3_id) / "config" / "localconfig.vdf"
 
     if userdata_path.exists():
-        logger.debug(f"Found localconfig.vdf at: {userdata_path}")
+        logger.debug("Found localconfig.vdf")
         return userdata_path
 
     # Try searching all userdata folders if exact match not found
@@ -106,14 +106,14 @@ def get_localconfig_path(steam_path: Path, steam_id: str) -> Optional[Path]:
             if user_dir.is_dir():
                 config_path = user_dir / "config" / "localconfig.vdf"
                 if config_path.exists():
-                    logger.info(f"Found localconfig.vdf in alternate location: {config_path}")
+                    logger.info("Found localconfig.vdf in another userdata folder")
                     return config_path
 
-    logger.warning(f"localconfig.vdf not found for Steam ID {steam_id}")
+    logger.warning("localconfig.vdf not found for this Steam account")
     return None
 
 
-def get_librarycache_path(steam_path: Path) -> Optional[Path]:
+def get_librarycache_path(steam_path: Path) -> Path | None:
     """Get path to the modern librarycache.vdf file.
 
     Args:
@@ -132,8 +132,8 @@ def get_librarycache_path(steam_path: Path) -> Optional[Path]:
 
 def parse_family_shared_games_legacy(
     localconfig_path: Path,
-    owned_app_ids: Optional[set] = None,
-) -> Tuple[List[str], Optional[int]]:
+    owned_app_ids: set | None = None,
+) -> tuple[list[str], int | None]:
     """Parse family shared game IDs from localconfig.vdf (legacy system).
 
     Family shared games come from FamilyGroup members. We look up each
@@ -147,10 +147,10 @@ def parse_family_shared_games_legacy(
         Tuple of (list of borrowed app ID strings, lastFetchTimeMS or None)
     """
     try:
-        with open(localconfig_path, "r", encoding="utf-8", errors="replace") as f:
+        with open(localconfig_path, encoding="utf-8", errors="replace") as f:
             data = vdf.load(f)
     except Exception as e:
-        logger.error(f"Failed to parse localconfig.vdf: {e}")
+        logger.error("Failed to parse localconfig.vdf: %s", type(e).__name__)
         return [], None
 
     try:
@@ -174,10 +174,10 @@ def parse_family_shared_games_legacy(
         logger.debug("No family group members found in legacy system")
         return [], None
 
-    logger.debug(f"Family group members: {family_member_ids}")
+    logger.debug("Family group members: %d", len(family_member_ids))
 
     all_shared_apps: set = set()
-    latest_fetch_time: Optional[int] = None
+    latest_fetch_time: int | None = None
 
     # Look for games from family members only
     for member_id in family_member_ids:
@@ -185,7 +185,7 @@ def parse_family_shared_games_legacy(
         value = webstorage.get(key)
 
         if not value:
-            logger.debug(f"No cached game data for family member {member_id}")
+            logger.debug("No cached game data for a family member")
             continue
 
         try:
@@ -204,10 +204,10 @@ def parse_family_shared_games_legacy(
             if fetch_time and (latest_fetch_time is None or fetch_time > latest_fetch_time):
                 latest_fetch_time = fetch_time
 
-            logger.debug(f"Found {len(app_ids)} games from family member {member_id}")
+            logger.debug("Found %d games from a family member", len(app_ids))
 
         except (json.JSONDecodeError, TypeError, AttributeError) as e:
-            logger.warning(f"Failed to parse games for member {member_id}: {e}")
+            logger.warning("Failed to parse a family member's games: %s", type(e).__name__)
             continue
 
     # Filter out owned games - only return borrowed games
@@ -225,8 +225,8 @@ def parse_family_shared_games_legacy(
 
 def parse_family_shared_games_modern(
     librarycache_path: Path,
-    current_steam_id: Optional[str] = None,
-) -> Tuple[List[str], Optional[int]]:
+    current_steam_id: str | None = None,
+) -> tuple[list[str], int | None]:
     """Parse family shared game IDs from librarycache.vdf (modern system).
 
     The modern system stores license type directly per-game. Games with
@@ -241,7 +241,7 @@ def parse_family_shared_games_modern(
         Note: Modern system does not provide fetch timestamps like legacy system.
     """
     try:
-        with open(librarycache_path, "r", encoding="utf-8", errors="replace") as f:
+        with open(librarycache_path, encoding="utf-8", errors="replace") as f:
             data = vdf.load(f)
     except Exception as e:
         logger.error(f"Failed to parse librarycache.vdf: {e}")
@@ -270,9 +270,9 @@ def parse_family_shared_games_modern(
 
 def get_family_shared_games(
     steam_id: str,
-    owned_app_ids: Optional[set] = None,
-    steam_path: Optional[str] = None,
-) -> Tuple[List[str], Optional[int]]:
+    owned_app_ids: set | None = None,
+    steam_path: str | None = None,
+) -> tuple[list[str], int | None]:
     """Get list of borrowed game app IDs via family sharing.
 
     Main entry point for family sharing support. Returns only games that
@@ -294,7 +294,7 @@ def get_family_shared_games(
         return [], None
 
     combined_apps: set = set()
-    latest_fetch_time: Optional[int] = None
+    latest_fetch_time: int | None = None
 
     # Try legacy system first (localconfig.vdf)
     localconfig = get_localconfig_path(path, steam_id)

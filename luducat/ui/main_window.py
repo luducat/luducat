@@ -83,7 +83,7 @@ from .filter_bar import FilterBar
 from .game_list import GameList
 from .sidebar_handle import SidebarHandle
 from .status_bar import StatusBar
-from .sync_widget import SyncWidget
+from .sync_widget import SyncWidget, use_striped_bar
 from .toolbar import Toolbar
 from .widgets import LaunchOverlay, LoadingOverlay
 
@@ -252,6 +252,7 @@ class MainWindow(QMainWindow):
             self._run_pending_media_cleanup()
             # One-time content_descriptors repair (config migration v6)
             self._run_pending_content_descriptors_repair()
+            self._run_pending_build_cache_reset()
             # Normal startup - load games
             QTimer.singleShot(100, self._load_games)
             # Check for auto-sync after window is fully loaded
@@ -1015,7 +1016,7 @@ class MainWindow(QMainWindow):
                 native_exe_callback=lambda: self._show_native_exe_picker(
                     game.get("title", "Unknown"),
                 ),
-                save_launch_config=lambda cfg: self.game_service.set_launch_config(game_id, cfg),
+                save_launch_config=lambda cfg: self._store_launch_config(game_id, cfg),
             )
 
         try:
@@ -1158,25 +1159,23 @@ class MainWindow(QMainWindow):
         if self._detect_existing_install(game_id, store_name, store_app_id):
             return
 
-        # Find a runner that can build an install URL
-        install_url = None
-        if self.runtime_manager:
-            runner_names = self.runtime_manager.get_runners_for_store(store_name)
-            for runner_name in runner_names:
-                runner = self.runtime_manager.get_runner(runner_name)
-                if runner:
-                    url = runner.build_install_url(store_name, store_app_id)
-                    if url:
-                        install_url = url
-                        break
-
-        if install_url:
-            open_url(install_url)
-        else:
+        result = (
+            self.runtime_manager.install_game(store_name, store_app_id)
+            if self.runtime_manager else None
+        )
+        if result is None:
             QMessageBox.information(
                 self,
                 _("Cannot Install"),
                 _("No compatible launcher detected to install this game."),
+            )
+        elif not result.success:
+            QMessageBox.warning(
+                self,
+                _("Cannot Install"),
+                _("The launcher could not be started to install this game: {error}").format(
+                    error=result.error_message or _("unknown error")
+                ),
             )
 
     def _launch_via_plugin(
@@ -2181,6 +2180,13 @@ class MainWindow(QMainWindow):
             # Clear flag on unexpected errors to avoid infinite retry
             self.config.set("_pending_content_descriptors_repair", None)
             self.config.save()
+
+    def _run_pending_build_cache_reset(self) -> None:
+        from luducat.core.archivist.build_cache import run_pending_local_reset
+        try:
+            run_pending_local_reset(self.config, self.database.engine)
+        except Exception as e:
+            logger.error(f"Build cache reset failed: {e}")
 
     def _force_refresh_games(self) -> None:
         """Force cache invalidation and reload all games.
@@ -3733,7 +3739,8 @@ class MainWindow(QMainWindow):
         # Pick a game not in the blacklist (retry up to 50 times)
         game_id = ""
         for _ in range(50):
-            game = random.choice(self._filtered_games)
+            # Picks a game, not a secret.
+            game = random.choice(self._filtered_games)  # nosec B311
             gid = game.get("id", "")
             if gid and gid not in blacklist:
                 game_id = gid
@@ -3833,14 +3840,17 @@ class MainWindow(QMainWindow):
         # Save notes to game service
         self.game_service.set_game_notes(game_id, notes)
 
-    def _on_settings_changed(self, game_id: str, config: dict) -> None:
-        """Handle per-game launch settings changed.
+    def _store_launch_config(self, game_id: str, changes: dict) -> None:
+        stored = self.game_service.update_launch_config(game_id, changes)
+        self.content_area.list_view.apply_launch_config(game_id, stored)
 
-        Args:
-            game_id: Game UUID
-            config: Launch configuration dict (empty to clear)
-        """
-        self.game_service.set_launch_config(game_id, config if config else None)
+    def _on_settings_changed(self, game_id: str, changes: dict, removed: list) -> None:
+        """Store the settings tab's launch options, merged into what the pickers saved; `removed`
+        holds the keys the tab shows empty."""
+        stored = self.game_service.update_launch_config(
+            game_id, changes, removed, by_settings=True
+        )
+        self.content_area.list_view.apply_launch_config(game_id, stored)
 
     def _show_setup_wizard_first_run(self) -> None:
         """Display first-run setup wizard - mandatory completion"""
@@ -3884,8 +3894,7 @@ class MainWindow(QMainWindow):
             if reply == QMessageBox.StandardButton.Yes:
                 QTimer.singleShot(500, self._trigger_initial_sync)
         else:
-            # User cancelled - exit immediately without triggering closeEvent
-            # Using quit() avoids closeEvent which would save config
+            # User cancelled; quit() still runs closeEvent, which saves the config the wizard restored
             QMessageBox.information(
                 self,
                 _("Setup Required"),
@@ -4048,6 +4057,7 @@ class MainWindow(QMainWindow):
 
                 # Run backup with progress
                 progress = QProgressDialog(_("Creating backup..."), None, 0, 0, self)
+                use_striped_bar(progress)
                 progress.setWindowTitle(_("Backup in Progress"))
                 progress.setWindowModality(Qt.WindowModality.ApplicationModal)
                 progress.setMinimumDuration(0)
@@ -4152,6 +4162,8 @@ class MainWindow(QMainWindow):
 
         if result:
             logger.info(f"Plugin {plugin_name} configured")
+            # A store's download switch may have changed.
+            self._register_download_handlers()
             # Reload games in case plugin configuration affected available games
             self._load_games()
 
@@ -4577,30 +4589,19 @@ class MainWindow(QMainWindow):
             if url:
                 open_url(url)
 
-    def _on_download_requested(self, game_id: str) -> None:
-        """Handle download request from context menu."""
-        from luducat.core.download_handlers import get_handler
+    def _on_download_requested(self, game_id: str, store_name: str) -> None:
+        """Start the download of one game from one of its stores."""
+        from luducat.core.download_handlers import downloadable_stores
         from luducat.ui.workers.resolve_worker import ResolveWorker
 
         game = self.game_service.get_game(game_id)
         if not game:
             return
 
-        store_app_ids = game.get("store_app_ids", {})
-        stores = game.get("stores", [])
-
-        handler = None
-        store_name = None
-        app_id = None
-        for st in stores:
-            h = get_handler(st)
-            if h and st in store_app_ids:
-                handler = h
-                store_name = st
-                app_id = store_app_ids[st]
-                break
-
-        if not handler or not app_id:
+        app_id = dict(downloadable_stores(game)).get(store_name)
+        if not app_id:
+            logger.warning("Download requested for %s from %s, which cannot download it",
+                           game_id, store_name)
             return
 
         dw = self._download_window

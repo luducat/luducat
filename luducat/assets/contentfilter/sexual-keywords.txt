@@ -10,35 +10,35 @@
 # JAST USA tags adult products with an explicit NSFW taxon.
 # 0.55 stays just under the default threshold alone; the store
 # baseline (0.50) or any other signal pushes it over.
-genres:nsfw:+0.55
+genres:nsfw:+55
 
-genres:hardcore:+0.25
-genres:hentai:+0.40
-genres:erotic:+0.30
-genres:adult:+0.35
-genres:sexual content:+0.30
-genres:nudity:+0.15
-genres:tentacles:+0.25
-genres:incest:+0.30
-genres:ntr:+0.25
-genres:scat:+0.30
-genres:futanari:+0.25
-genres:corruption:+0.15
-genres:hypnosis:+0.15
-genres:big boobs:+0.10
-genres:dark skin:+0.05
-genres:cosplay:+0.05
+genres:hardcore:+25
+genres:hentai:+40
+genres:erotic:+30
+genres:adult:+35
+genres:sexual content:+30
+genres:nudity:+15
+genres:tentacles:+25
+genres:incest:+30
+genres:ntr:+25
+genres:scat:+30
+genres:futanari:+25
+genres:corruption:+15
+genres:hypnosis:+15
+genres:big boobs:+10
+genres:dark skin:+5
+genres:cosplay:+5
 
 # ── IGDB / cross-store themes ────────────────────────────────
-themes:erotic:+0.45
+themes:erotic:+45
 
 # ── Title keywords (substring match) ─────────────────────────
 # Only unmistakable terms — these are titles, false positives hurt
-title:hentai:+0.35
-title:eroge:+0.30
-title:sex slave:+0.30
-title:boob:+0.15
-title:naked:+0.10
-title:nudity:+0.15
-title:nakadashi:+0.20
-title:ecchi:+0.20
+title:hentai:+35
+title:eroge:+30
+title:sex slave:+30
+title:boob:+15
+title:naked:+10
+title:nudity:+15
+title:nakadashi:+20
+title:ecchi:+20

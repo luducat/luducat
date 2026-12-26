@@ -16,13 +16,10 @@ IGDB just fetches, caches, and provides data - the main app does game mapping.
 """
 
 import logging
+from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
-
-from luducat.plugins.sdk.json import json
-
-from luducat.plugins.sdk.datetime import utc_from_timestamp, utc_now
+from typing import Any
 
 from luducat.plugins.base import (
     AbstractMetadataProvider,
@@ -32,6 +29,8 @@ from luducat.plugins.base import (
     Lookup,
     MetadataSearchResult,
 )
+from luducat.plugins.sdk.datetime import utc_from_timestamp, utc_now
+from luducat.plugins.sdk.json import json
 
 from .api import (
     IgdbApi,
@@ -59,6 +58,36 @@ from .database import (
 
 logger = logging.getLogger(__name__)
 
+# IGDB API V4, age_ratings.organization
+_AGE_RATING_BOARDS = {
+    1: "ESRB", 2: "PEGI", 3: "CERO", 4: "USK",
+    5: "GRAC", 6: "Class_Ind", 7: "ACB",
+}
+
+# IGDB API V4, "Age Rating Category" enum (age_ratings.rating_category):
+# one sequence across all boards
+_AGE_RATING_CLASSES = {
+    1: {1: "RP", 2: "EC", 3: "E", 4: "E10+", 5: "T", 6: "M", 7: "AO"},
+    2: {8: "3", 9: "7", 10: "12", 11: "16", 12: "18"},
+    3: {13: "A", 14: "B", 15: "C", 16: "D", 17: "Z"},
+    4: {18: "0", 19: "6", 20: "12", 21: "16", 22: "18"},
+    5: {23: "All", 24: "12", 25: "15", 26: "18", 27: "Testing"},
+    6: {28: "L", 29: "10", 30: "12", 31: "14", 32: "16", 33: "18"},
+    7: {34: "G", 35: "PG", 36: "M", 37: "MA15+", 38: "R18+", 39: "RC"},
+}
+
+
+def age_rating_label(organization: Any, rating_category: Any) -> tuple[str, str] | None:
+    """Board and class name for an IGDB age rating, or None when the pair
+    is not in the enum."""
+    if not isinstance(organization, int) or not isinstance(rating_category, int):
+        return None
+    board = _AGE_RATING_BOARDS.get(organization)
+    rating = _AGE_RATING_CLASSES.get(organization, {}).get(rating_category)
+    if board is None or rating is None:
+        return None
+    return board, rating
+
 
 class IgdbProvider(AbstractMetadataProvider):
     """IGDB metadata provider
@@ -79,11 +108,11 @@ class IgdbProvider(AbstractMetadataProvider):
 
     def __init__(self, config_dir: Path, cache_dir: Path, data_dir: Path):
         super().__init__(config_dir, cache_dir, data_dir)
-        self._api: Optional[IgdbApi] = None
-        self._db: Optional[IgdbDatabase] = None
+        self._api: IgdbApi | None = None
+        self._db: IgdbDatabase | None = None
         self._auth_attempted: bool = False  # Track if auth was already attempted
 
-    def set_settings(self, settings: Dict[str, Any]) -> None:
+    def set_settings(self, settings: dict[str, Any]) -> None:
         """Override to invalidate cached API when settings change"""
         super().set_settings(settings)
         # Clear cached API so it's recreated with new credentials
@@ -238,7 +267,7 @@ class IgdbProvider(AbstractMetadataProvider):
     # STORE-PLUGIN-LIKE INTERFACE
     # =========================================================================
 
-    def get_game_metadata(self, igdb_id: str) -> Optional[Dict[str, Any]]:
+    def get_game_metadata(self, igdb_id: str) -> dict[str, Any] | None:
         """Get metadata for a single game in standard format
 
         Same interface as store plugins (get_game_metadata).
@@ -277,11 +306,11 @@ class IgdbProvider(AbstractMetadataProvider):
 
     def get_games_metadata_bulk(
         self,
-        igdb_ids: List[str],
+        igdb_ids: list[str],
         status_callback: ProgressCallback = None,
-        cancel_check: Optional[Callable[[], bool]] = None,
-        title_map: Optional[Dict[int, str]] = None,
-    ) -> Dict[str, Dict[str, Any]]:
+        cancel_check: Callable[[], bool] | None = None,
+        title_map: dict[int, str] | None = None,
+    ) -> dict[str, dict[str, Any]]:
         """Get metadata for multiple games in standard format
 
         Same interface as store plugins (get_games_metadata_bulk).
@@ -306,7 +335,7 @@ class IgdbProvider(AbstractMetadataProvider):
 
         # Convert to ints and track which need fetching
         ids_to_fetch = []
-        for i, igdb_id in enumerate(igdb_ids):
+        for igdb_id in igdb_ids:
             try:
                 game_id = int(igdb_id)
             except (ValueError, TypeError):
@@ -357,7 +386,7 @@ class IgdbProvider(AbstractMetadataProvider):
 
         return results
 
-    def _game_to_metadata_dict(self, game: IgdbGame) -> Dict[str, Any]:
+    def _game_to_metadata_dict(self, game: IgdbGame) -> dict[str, Any]:
         """Convert IgdbGame to standard metadata dict format
 
         Matches the format used by store plugins for compatibility with
@@ -394,37 +423,13 @@ class IgdbProvider(AbstractMetadataProvider):
             if wtype and w.url:
                 websites.append({"type": wtype, "url": w.url})
 
-        # Age rating mappings
-        # IGDB API V4 renamed: category→organization, rating→rating_category
-        # and uses a sequential enum across all organizations
-        age_org_map = {
-            1: "ESRB", 2: "PEGI", 3: "CERO", 4: "USK",
-            5: "GRAC", 6: "Class_Ind", 7: "ACB",
-        }
-        # New rating_category enum (sequential per organization)
-        esrb_map = {1: "RP", 2: "EC", 3: "E", 4: "E10+", 5: "T", 6: "M", 7: "AO"}
-        pegi_map = {8: "3", 9: "7", 10: "12", 11: "16", 12: "18"}
-        usk_map = {18: "0", 19: "6", 20: "12", 21: "16", 22: "18"}
-        acb_map = {35: "G", 36: "PG", 37: "M", 38: "MA15+", 39: "R18+", 40: "RC"}
+        # The DB columns keep their old names: category holds the API's
+        # "organization", rating holds "rating_category"
         age_ratings = []
         for ar in (game.age_ratings or []):
-            org = ar.category  # stored from API's "organization" field
-            rating_cat = ar.rating  # stored from API's "rating_category" field
-            system = age_org_map.get(org)
-            if not system:
-                continue
-            if org == 1:  # ESRB
-                rating_str = esrb_map.get(rating_cat, str(rating_cat) if rating_cat else "")
-            elif org == 2:  # PEGI
-                rating_str = pegi_map.get(rating_cat, str(rating_cat) if rating_cat else "")
-            elif org == 4:  # USK
-                rating_str = usk_map.get(rating_cat, str(rating_cat) if rating_cat else "")
-            elif org == 7:  # ACB
-                rating_str = acb_map.get(rating_cat, str(rating_cat) if rating_cat else "")
-            else:
-                rating_str = str(rating_cat) if rating_cat else ""
-            if rating_str:
-                age_ratings.append({"system": system, "rating": rating_str})
+            label = age_rating_label(ar.category, ar.rating)
+            if label:
+                age_ratings.append({"system": label[0], "rating": label[1]})
 
         # Game category mapping (1=main, 2=dlc, etc.)
         category_map = {
@@ -448,7 +453,7 @@ class IgdbProvider(AbstractMetadataProvider):
             videos = [{"id": v.video_id, "name": v.name} for v in game.videos if v.video_id]
 
         # Build per-platform release_date dict from release_dates relationship
-        release_dates_dict: Dict[str, str] = {}
+        release_dates_dict: dict[str, str] = {}
         if hasattr(game, "release_dates") and game.release_dates:
             from luducat.plugins.base import IGDB_PLATFORM_NORMALIZATION
             for rd in game.release_dates:
@@ -521,9 +526,9 @@ class IgdbProvider(AbstractMetadataProvider):
         self,
         store_name: str,
         store_app_id: str,
-        normalized_title: Optional[str] = None,
+        normalized_title: str | None = None,
         status_callback: ProgressCallback = None
-    ) -> Optional[int]:
+    ) -> int | None:
         """Look up IGDB game ID for a store game
 
         Called by MetadataManager to find IGDB matches.
@@ -646,10 +651,10 @@ class IgdbProvider(AbstractMetadataProvider):
     def lookup_store_ids_batch(
         self,
         store_name: str,
-        store_ids: List[str],
+        store_ids: list[str],
         status_callback: ProgressCallback = None,
-        cancel_check: Optional[Callable[[], bool]] = None,
-    ) -> Dict[str, int]:
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> dict[str, int]:
         """Look up IGDB IDs for multiple store games
 
         Args:
@@ -725,7 +730,7 @@ class IgdbProvider(AbstractMetadataProvider):
 
     def _store_game_from_api_data(
         self,
-        data: Dict[str, Any],
+        data: dict[str, Any],
         status_callback: ProgressCallback = None
     ) -> IgdbGame:
         """Store game data from API response into database
@@ -1012,7 +1017,7 @@ class IgdbProvider(AbstractMetadataProvider):
         self,
         store_name: str,
         store_id: str
-    ) -> Optional[str]:
+    ) -> str | None:
         """Look up IGDB game ID using store ID (legacy async interface)"""
         igdb_id = self.lookup_igdb_id(store_name, store_id)
         return str(igdb_id) if igdb_id else None
@@ -1020,8 +1025,8 @@ class IgdbProvider(AbstractMetadataProvider):
     async def search_game(
         self,
         title: str,
-        year: Optional[int] = None
-    ) -> List[MetadataSearchResult]:
+        year: int | None = None
+    ) -> list[MetadataSearchResult]:
         """Search for games by title"""
         api = self._get_api()
         results = api.search_games(title, limit=10)
@@ -1091,7 +1096,7 @@ class IgdbProvider(AbstractMetadataProvider):
     async def get_enrichment(
         self,
         provider_id: str
-    ) -> Optional[EnrichmentData]:
+    ) -> EnrichmentData | None:
         """Get enrichment data for a game by IGDB ID (legacy interface)"""
         metadata = self.get_game_metadata(provider_id)
         if not metadata:
@@ -1099,7 +1104,7 @@ class IgdbProvider(AbstractMetadataProvider):
 
         return self._metadata_to_enrichment(provider_id, metadata)
 
-    def _metadata_to_enrichment(self, igdb_id: str, metadata: Dict[str, Any]) -> EnrichmentData:
+    def _metadata_to_enrichment(self, igdb_id: str, metadata: dict[str, Any]) -> EnrichmentData:
         """Convert metadata dict to EnrichmentData"""
         # Determine franchise
         franchise = None
@@ -1148,7 +1153,7 @@ class IgdbProvider(AbstractMetadataProvider):
         self,
         store_name: str,
         store_id: str
-    ) -> Optional[EnrichmentData]:
+    ) -> EnrichmentData | None:
         """Get cached enrichment data (legacy interface)"""
         igdb_id = self.lookup_igdb_id(store_name, store_id)
         if not igdb_id:
@@ -1165,8 +1170,8 @@ class IgdbProvider(AbstractMetadataProvider):
     # =========================================================================
 
     def resolve_steam_app_ids(
-        self, store_name: str, app_ids: List[str]
-    ) -> Dict[str, tuple]:
+        self, store_name: str, app_ids: list[str]
+    ) -> dict[str, tuple]:
         """Resolve Steam AppIDs for non-Steam games using IGDB data.
 
         Pure local database query, no API calls.
@@ -1216,11 +1221,11 @@ class IgdbProvider(AbstractMetadataProvider):
 
     async def enrich_games(
         self,
-        games: List[Game],
-        status_callback: Optional[Callable[[str, int, int], None]] = None,
-        cancel_check: Optional[Callable[[], bool]] = None,
-        cross_store_ids: Optional[Dict[str, str]] = None,
-    ) -> Dict[str, EnrichmentData]:
+        games: list[Game],
+        status_callback: Callable[[str, int, int], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+        cross_store_ids: dict[str, str] | None = None,
+    ) -> dict[str, EnrichmentData]:
         """Enrich multiple games during sync
 
         Three-phase approach:
@@ -1256,13 +1261,13 @@ class IgdbProvider(AbstractMetadataProvider):
 
     def _do_enrich_games(
         self,
-        games: List[Game],
+        games: list[Game],
         db,
         api: IgdbApi,
         total: int,
-        status_callback: Optional[Callable[[str, int, int], None]] = None,
-        cancel_check: Optional[Callable[[], bool]] = None,
-    ) -> Dict[str, EnrichmentData]:
+        status_callback: Callable[[str, int, int], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> dict[str, EnrichmentData]:
         """Inner enrichment logic, separated for IgdbCancelledError handling."""
         results = {}
 
@@ -1274,7 +1279,7 @@ class IgdbProvider(AbstractMetadataProvider):
             return False
 
         # Group games by store for batch lookup
-        store_games: Dict[str, List[Game]] = {}
+        store_games: dict[str, list[Game]] = {}
         for game in games:
             store_name = game.store_name
             if store_name not in store_games:
@@ -1287,8 +1292,8 @@ class IgdbProvider(AbstractMetadataProvider):
         if status_callback:
             status_callback("Looking up games in IGDB...", 0, total)
 
-        game_to_igdb: Dict[str, int] = {}  # store_app_id -> igdb_id
-        unmatched_games: List[Game] = []  # Games not found via store ID
+        game_to_igdb: dict[str, int] = {}
+        unmatched_games: list[Game] = []
 
         for store_name, store_game_list in store_games.items():
             if _check_cancelled():
@@ -1400,13 +1405,13 @@ class IgdbProvider(AbstractMetadataProvider):
             return results
 
         # Build igdb_id → game_title map for progress display
-        igdb_to_title: Dict[int, str] = {}
+        igdb_to_title: dict[int, str] = {}
         for game in games:
             igdb_id = game_to_igdb.get(game.store_app_id)
             if igdb_id and igdb_id not in igdb_to_title:
                 igdb_to_title[igdb_id] = game.title or f"ID {igdb_id}"
 
-        igdb_ids = list(set(str(igdb_id) for igdb_id in game_to_igdb.values()))
+        igdb_ids = list({str(igdb_id) for igdb_id in game_to_igdb.values()})
         metadata_bulk = self.get_games_metadata_bulk(
             igdb_ids, status_callback, cancel_check=cancel_check,
             title_map=igdb_to_title,
@@ -1435,7 +1440,7 @@ class IgdbProvider(AbstractMetadataProvider):
         store_name: str,
         store_id: str,
         normalized_title: str = "",
-    ) -> Dict[str, Any] | Lookup | None:
+    ) -> dict[str, Any] | Lookup | None:
         """Resolve a game against IGDB on demand.
 
         Looks up the IGDB id from the store match cache or the API,
@@ -1472,8 +1477,8 @@ class IgdbProvider(AbstractMetadataProvider):
     # =========================================================================
 
     def get_game_modes_bulk(
-        self, store_app_ids: Dict[str, List[str]]
-    ) -> Dict[str, Dict[str, List[str]]]:
+        self, store_app_ids: dict[str, list[str]]
+    ) -> dict[str, dict[str, list[str]]]:
         """Get game modes for multiple store games at once
 
         Queries local database only (no API calls). Used by game_service
@@ -1487,7 +1492,7 @@ class IgdbProvider(AbstractMetadataProvider):
             Nested dict: {store_name: {app_id: [game_mode_names]}}
             e.g. {"steam": {"440": ["Single player", "Multiplayer"]}}
         """
-        result: Dict[str, Dict[str, List[str]]] = {}
+        result: dict[str, dict[str, list[str]]] = {}
         db = self._get_db()
 
         try:
@@ -1532,8 +1537,8 @@ class IgdbProvider(AbstractMetadataProvider):
         return result
 
     def get_cache_metadata_bulk(
-        self, store_app_ids: Dict[str, List[str]]
-    ) -> Dict[str, Dict[str, Dict[str, Any]]]:
+        self, store_app_ids: dict[str, list[str]]
+    ) -> dict[str, dict[str, dict[str, Any]]]:
         """Bulk local-DB query for cache build. No API calls.
 
         Uses raw SQL (no ORM relationship loading) for speed.
@@ -1547,7 +1552,7 @@ class IgdbProvider(AbstractMetadataProvider):
         Returns:
             Nested dict: {store_name: {app_id: metadata_dict}}
         """
-        result: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        result: dict[str, dict[str, dict[str, Any]]] = {}
         db = self._get_db()
 
         try:
@@ -1570,8 +1575,8 @@ class IgdbProvider(AbstractMetadataProvider):
                 """)).fetchall()
 
                 # Build igdb_id → meta dict and igdb_id → store entries map
-                igdb_meta: Dict[int, Dict[str, Any]] = {}
-                igdb_to_stores: Dict[int, List[tuple]] = {}
+                igdb_meta: dict[int, dict[str, Any]] = {}
+                igdb_to_stores: dict[int, list[tuple]] = {}
 
                 for row in rows:
                     store_name, app_id = row[0], row[1]
@@ -1636,7 +1641,7 @@ class IgdbProvider(AbstractMetadataProvider):
                     FROM game_genres gg
                     JOIN igdb_genres g ON gg.genre_id = g.id
                 """)).fetchall()
-                genres_by_id: Dict[int, List[str]] = {}
+                genres_by_id: dict[int, list[str]] = {}
                 for gid, name in genre_rows:
                     if gid in igdb_to_stores:
                         genres_by_id.setdefault(gid, []).append(name)
@@ -1647,7 +1652,7 @@ class IgdbProvider(AbstractMetadataProvider):
                     FROM game_themes gt
                     JOIN igdb_themes t ON gt.theme_id = t.id
                 """)).fetchall()
-                themes_by_id: Dict[int, List[str]] = {}
+                themes_by_id: dict[int, list[str]] = {}
                 for gid, name in theme_rows:
                     if gid in igdb_to_stores:
                         themes_by_id.setdefault(gid, []).append(name)
@@ -1658,7 +1663,7 @@ class IgdbProvider(AbstractMetadataProvider):
                     FROM game_franchises gf
                     JOIN igdb_franchises f ON gf.franchise_id = f.id
                 """)).fetchall()
-                franchises_by_id: Dict[int, List[str]] = {}
+                franchises_by_id: dict[int, list[str]] = {}
                 for gid, name in fran_rows:
                     if gid in igdb_to_stores:
                         franchises_by_id.setdefault(gid, []).append(name)
@@ -1669,8 +1674,8 @@ class IgdbProvider(AbstractMetadataProvider):
                     FROM igdb_involved_companies ic
                     JOIN igdb_companies c ON ic.company_id = c.id
                 """)).fetchall()
-                devs_by_id: Dict[int, List[str]] = {}
-                pubs_by_id: Dict[int, List[str]] = {}
+                devs_by_id: dict[int, list[str]] = {}
+                pubs_by_id: dict[int, list[str]] = {}
                 for gid, name, is_dev, is_pub in company_rows:
                     if gid not in igdb_to_stores:
                         continue
@@ -1684,7 +1689,7 @@ class IgdbProvider(AbstractMetadataProvider):
                     SELECT game_id, url FROM igdb_screenshots
                     WHERE url IS NOT NULL
                 """)).fetchall()
-                screenshots_by_id: Dict[int, List[str]] = {}
+                screenshots_by_id: dict[int, list[str]] = {}
                 for gid, url in ss_rows:
                     if gid in igdb_to_stores:
                         screenshots_by_id.setdefault(gid, []).append(url)
@@ -1730,8 +1735,8 @@ class IgdbProvider(AbstractMetadataProvider):
     def sync_failed_matches(
         self,
         progress_callback: Callable[[str, int, int, int], None] = None,
-        title_lookup: Callable[[str, str], Optional[str]] = None
-    ) -> Dict[str, int]:
+        title_lookup: Callable[[str, str], str | None] = None
+    ) -> dict[str, int]:
         """Retry all failed store matches
 
         Re-attempts lookup for all entries with match_method='no_match'.
@@ -1833,7 +1838,7 @@ class IgdbProvider(AbstractMetadataProvider):
         logger.info(f"IGDB sync complete: {success} new matches, {still_failed} still failed")
         return {"total": total, "success": success, "failed": still_failed}
 
-    def get_sync_stats(self) -> Dict[str, int]:
+    def get_sync_stats(self) -> dict[str, int]:
         """Get statistics about store matches
 
         Returns:

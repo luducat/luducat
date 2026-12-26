@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, Optional
 if TYPE_CHECKING:
     from .config import Config
 
+from sqlalchemy import literal
 from sqlalchemy.orm import selectinload
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -40,6 +41,7 @@ from .database import (
     Database,
     StoreGame,
     find_or_create_game,
+    normalize_title,
     repair_parent_dedup,
 )
 from .database import (
@@ -54,7 +56,7 @@ from .metadata_resolver import (
     get_resolver,
 )
 from .plugin_manager import PluginManager
-from .sync_orchestrator import METADATA_JOB_BATCH_SIZE, SyncOrchestrator
+from .sync_orchestrator import METADATA_JOB_BATCH_SIZE, PLACEHOLDER_TITLE_PREFIX, SyncOrchestrator
 from .tag_service import TagService
 from .user_data_service import UserDataService
 
@@ -233,6 +235,8 @@ class GameService:
             reconcile_stale=self.reconcile_stale_games,
             save_account_id=self._save_last_account_id,
             update_status_flags=self.update_status_flags,
+            get_placeholder_title_ids=self.get_placeholder_title_ids,
+            name_placeholder_titles=self.name_placeholder_titles,
         )
 
         # Check if cache directory was deleted and invalidate stale paths
@@ -1479,17 +1483,16 @@ class GameService:
     def update_status_flags(
         self,
         store_name: str,
-        private_app_ids: set,
-        delisted_app_ids: set,
+        private_app_ids: set | None,
+        delisted_app_ids: set | None,
     ) -> int:
         """Bulk-update is_private_app and is_delisted on existing StoreGame rows.
 
-        Called after fetch_user_games to propagate detection results to all
-        existing games, not just newly created ones.
-
-        Returns:
-            Number of rows updated.
+        A set is what a check found, and an empty one clears the flag
+        everywhere; None leaves that flag alone. Returns the rows updated.
         """
+        if private_app_ids is None and delisted_app_ids is None:
+            return 0
         session = self.database.get_session()
         updated = 0
         try:
@@ -1497,29 +1500,70 @@ class GameService:
                 store_name=store_name
             ).all()
             for sg in store_games:
-                new_private = 1 if sg.store_app_id in private_app_ids else 0
-                new_delisted = 1 if sg.store_app_id in delisted_app_ids else 0
                 changed = False
-                if sg.is_private_app != new_private:
-                    sg.is_private_app = new_private
-                    changed = True
-                if sg.is_delisted != new_delisted:
-                    sg.is_delisted = new_delisted
-                    changed = True
+                if private_app_ids is not None:
+                    new_private = 1 if sg.store_app_id in private_app_ids else 0
+                    if sg.is_private_app != new_private:
+                        sg.is_private_app = new_private
+                        changed = True
+                if delisted_app_ids is not None:
+                    new_delisted = 1 if sg.store_app_id in delisted_app_ids else 0
+                    if sg.is_delisted != new_delisted:
+                        sg.is_delisted = new_delisted
+                        changed = True
                 if changed:
                     updated += 1
             if updated:
                 session.commit()
                 logger.info(
-                    "%s: updated status flags on %d games "
-                    "(%d private, %d delisted)",
+                    "%s: updated status flags on %d games (private: %s, delisted: %s)",
                     store_name, updated,
-                    len(private_app_ids), len(delisted_app_ids),
+                    "not checked" if private_app_ids is None else len(private_app_ids),
+                    "not checked" if delisted_app_ids is None else len(delisted_app_ids),
                 )
         except Exception as e:
             session.rollback()
             logger.warning("Failed to update status flags for %s: %s", store_name, e)
         return updated
+
+    def _placeholder_rows(self, session, store_name: str):
+        return (
+            session.query(StoreGame.store_app_id, DbGame)
+            .join(DbGame, StoreGame.game_id == DbGame.id)
+            .filter(StoreGame.store_name == store_name,
+                    DbGame.title == literal(PLACEHOLDER_TITLE_PREFIX) + StoreGame.store_app_id)
+        )
+
+    def get_placeholder_title_ids(self, store_name: str) -> set[str]:
+        """App ids of the store whose game is still titled "App <id>"."""
+        session = self.database.get_session()
+        return {app_id for app_id, _game in self._placeholder_rows(session, store_name)}
+
+    def name_placeholder_titles(self, store_name: str, names: dict[str, str]) -> int:
+        """Give games still titled "App <id>" the name now known; returns how many were renamed.
+
+        No merge into another game of the same title (Stefan, 2026-12-19): title matching has
+        false friends, such as "Saboteur!" and "The Saboteur".
+        """
+        session = self.database.get_session()
+        renamed = 0
+        try:
+            for app_id, game in self._placeholder_rows(session, store_name):
+                name = names.get(app_id)
+                if not name:
+                    continue
+                game.title = name
+                game.normalized_title = normalize_title(name)
+                renamed += 1
+            if renamed:
+                session.commit()
+                self.invalidate_cache()
+                logger.info("%s: named %d games that were still titled by app id", store_name, renamed)
+        except Exception as e:
+            session.rollback()
+            logger.warning("Failed to name placeholder titles for %s: %s", store_name, e)
+            return 0
+        return renamed
 
     def remove_family_shared_games(self, store_name: str) -> int:
         """Remove family shared games for a store from the database.
@@ -2176,6 +2220,11 @@ class GameService:
 
     def set_launch_config(self, game_id, config):
         return self._user_data.set_launch_config(game_id, config)
+
+    def update_launch_config(self, game_id, changes, removed=(), *, by_settings=False):
+        return self._user_data.update_launch_config(
+            game_id, changes, removed, by_settings=by_settings
+        )
 
     def end_play_session(self, session_id):
         return self._user_data.end_play_session(session_id)

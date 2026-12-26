@@ -17,14 +17,30 @@ Config paths:
 
 import logging
 import platform
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from luducat.plugins.base import AbstractMetadataProvider, EnrichmentData, MetadataSearchResult
 
 logger = logging.getLogger(__name__)
 
 # Heroic store codes → luducat store names
+# Heroic keeps its library caches as electron-store files under store_cache/
+# (backend/cache.ts); older versions used per-store folders, kept as fallback.
+# Each entry: the luducat store, the key of its game list, candidate paths in order.
+_LIBRARY_CACHES = (
+    ("gog", "games", (
+        ("store_cache", "gog_library.json"),
+        ("gog_store", "library.json"),
+    )),
+    ("epic", "library", (
+        ("store_cache", "legendary_library.json"),
+        ("legendary_store", "library.json"),
+        ("store", "legendary_library.json"),
+    )),
+)
+
 _STORE_CODE_MAP = {
     "gog": "gog",
     "epic": "epic",
@@ -48,7 +64,7 @@ class HeroicProvider(AbstractMetadataProvider):
 
     # ── Availability ──────────────────────────────────────────────────
 
-    def _find_heroic_config_dir(self) -> Optional[Path]:
+    def _find_heroic_config_dir(self) -> Path | None:
         """Locate Heroic's config directory (native or Flatpak).
 
         Returns:
@@ -93,7 +109,7 @@ class HeroicProvider(AbstractMetadataProvider):
 
     # ── Tag sync ──────────────────────────────────────────────────────
 
-    def get_tag_sync_data(self, **kwargs) -> Optional[Dict[str, Any]]:
+    def get_tag_sync_data(self, **kwargs) -> dict[str, Any] | None:
         """Read Heroic config and return tag/favourite sync data.
 
         Keyword Args:
@@ -159,59 +175,45 @@ class HeroicProvider(AbstractMetadataProvider):
     def _read_json(self, path: Path) -> Any:
         """Read and parse a JSON file."""
         from luducat.plugins.sdk.json import json
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             return json.loads(f.read())
 
-    def _build_title_lookup(self, config_dir: Path) -> Dict[str, str]:
-        """Build app_name → title mapping from Heroic library caches.
-
-        Reads gog_library.json and legendary_library.json (Epic).
-
-        Returns:
-            Dict mapping bare app_name → title
-        """
-        lookup: Dict[str, str] = {}
-
-        # GOG library
-        gog_lib = config_dir / "gog_store" / "library.json"
-        if gog_lib.is_file():
+    def _iter_library_games(self, config_dir: Path) -> Iterator[tuple[str, dict]]:
+        """Each store's games come from its first cache path that exists."""
+        for store, key, candidates in _LIBRARY_CACHES:
+            path = next(
+                (config_dir.joinpath(*parts) for parts in candidates
+                 if config_dir.joinpath(*parts).is_file()),
+                None,
+            )
+            if path is None:
+                logger.debug("No Heroic %s library cache under %s", store, config_dir)
+                continue
             try:
-                data = self._read_json(gog_lib)
-                games = data.get("games", data) if isinstance(data, dict) else data
-                if isinstance(games, list):
-                    for game in games:
-                        app_name = game.get("app_name", "")
-                        title = game.get("title", "")
-                        if app_name and title:
-                            lookup[app_name] = title
-            except Exception as e:
-                logger.debug(f"Failed to read GOG library cache: {e}")
+                data = self._read_json(path)
+            except (OSError, ValueError) as e:
+                logger.warning("Cannot read Heroic %s library cache %s: %s", store, path, e)
+                continue
+            games = data.get(key) if isinstance(data, dict) else data
+            if not isinstance(games, list):
+                logger.warning("Heroic %s library cache %s has no '%s' list", store, path, key)
+                continue
+            for game in games:
+                if isinstance(game, dict) and game.get("app_name"):
+                    yield store, game
 
-        # Epic (Legendary) library
-        epic_lib = config_dir / "legendary_store" / "library.json"
-        if not epic_lib.is_file():
-            # Fallback: some installs put it under store/
-            epic_lib = config_dir / "store" / "legendary_library.json"
-        if epic_lib.is_file():
-            try:
-                data = self._read_json(epic_lib)
-                games = data.get("library", data) if isinstance(data, dict) else data
-                if isinstance(games, list):
-                    for game in games:
-                        app_name = game.get("app_name", "")
-                        title = game.get("title", "")
-                        if app_name and title:
-                            lookup[app_name] = title
-            except Exception as e:
-                logger.debug(f"Failed to read Epic library cache: {e}")
-
-        return lookup
+    def _build_title_lookup(self, config_dir: Path) -> dict[str, str]:
+        return {
+            game["app_name"]: game["title"]
+            for _store, game in self._iter_library_games(config_dir)
+            if game.get("title")
+        }
 
     def _parse_custom_categories(
         self,
-        categories: Dict[str, List[str]],
-        title_lookup: Dict[str, str],
-    ) -> Dict[str, Dict[str, Any]]:
+        categories: dict[str, list[str]],
+        title_lookup: dict[str, str],
+    ) -> dict[str, dict[str, Any]]:
         """Parse customCategories block into entry dicts.
 
         Args:
@@ -221,7 +223,7 @@ class HeroicProvider(AbstractMetadataProvider):
         Returns:
             Dict keyed by "store:app_id" → entry dict
         """
-        entries: Dict[str, Dict[str, Any]] = {}
+        entries: dict[str, dict[str, Any]] = {}
 
         if not isinstance(categories, dict):
             return entries
@@ -253,10 +255,10 @@ class HeroicProvider(AbstractMetadataProvider):
 
     def _parse_favourites(
         self,
-        favourites: List[Dict[str, str]],
+        favourites: list[dict[str, str]],
         config_dir: Path,
-        title_lookup: Dict[str, str],
-    ) -> Dict[str, Dict[str, Any]]:
+        title_lookup: dict[str, str],
+    ) -> dict[str, dict[str, Any]]:
         """Parse favourites array into entry dicts.
 
         Favourites have appName but no store suffix. We resolve the store
@@ -270,7 +272,7 @@ class HeroicProvider(AbstractMetadataProvider):
         Returns:
             Dict keyed by "store:app_id" → entry dict
         """
-        entries: Dict[str, Dict[str, Any]] = {}
+        entries: dict[str, dict[str, Any]] = {}
 
         if not isinstance(favourites, list):
             return entries
@@ -309,45 +311,11 @@ class HeroicProvider(AbstractMetadataProvider):
 
         return entries
 
-    def _build_store_lookup(self, config_dir: Path) -> Dict[str, str]:
-        """Build app_name → luducat store name mapping from library caches.
-
-        Returns:
-            Dict mapping bare app_name → luducat store name ("gog", "epic")
-        """
-        lookup: Dict[str, str] = {}
-
-        # GOG
-        gog_lib = config_dir / "gog_store" / "library.json"
-        if gog_lib.is_file():
-            try:
-                data = self._read_json(gog_lib)
-                games = data.get("games", data) if isinstance(data, dict) else data
-                if isinstance(games, list):
-                    for game in games:
-                        app_name = game.get("app_name", "")
-                        if app_name:
-                            lookup[app_name] = "gog"
-            except Exception:
-                pass
-
-        # Epic (Legendary)
-        epic_lib = config_dir / "legendary_store" / "library.json"
-        if not epic_lib.is_file():
-            epic_lib = config_dir / "store" / "legendary_library.json"
-        if epic_lib.is_file():
-            try:
-                data = self._read_json(epic_lib)
-                games = data.get("library", data) if isinstance(data, dict) else data
-                if isinstance(games, list):
-                    for game in games:
-                        app_name = game.get("app_name", "")
-                        if app_name:
-                            lookup[app_name] = "epic"
-            except Exception:
-                pass
-
-        return lookup
+    def _build_store_lookup(self, config_dir: Path) -> dict[str, str]:
+        return {
+            game["app_name"]: store
+            for store, game in self._iter_library_games(config_dir)
+        }
 
     @staticmethod
     def _split_heroic_id(heroic_id: str) -> tuple:
@@ -375,9 +343,9 @@ class HeroicProvider(AbstractMetadataProvider):
 
     @staticmethod
     def _merge_entries(
-        base: Dict[str, Dict[str, Any]],
-        overlay: Dict[str, Dict[str, Any]],
-    ) -> Dict[str, Dict[str, Any]]:
+        base: dict[str, dict[str, Any]],
+        overlay: dict[str, dict[str, Any]],
+    ) -> dict[str, dict[str, Any]]:
         """Merge overlay entries into base, combining tags and favourites."""
         for key, entry in overlay.items():
             if key in base:
@@ -397,17 +365,17 @@ class HeroicProvider(AbstractMetadataProvider):
 
     async def lookup_by_store_id(
         self, store_name: str, store_id: str
-    ) -> Optional[str]:
+    ) -> str | None:
         return None
 
     async def search_game(
-        self, title: str, year: Optional[int] = None
-    ) -> List[MetadataSearchResult]:
+        self, title: str, year: int | None = None
+    ) -> list[MetadataSearchResult]:
         return []
 
     async def get_enrichment(
         self, provider_id: str
-    ) -> Optional[EnrichmentData]:
+    ) -> EnrichmentData | None:
         return None
 
     def get_database_path(self) -> Path:

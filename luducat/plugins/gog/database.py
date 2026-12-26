@@ -7,12 +7,9 @@ SQLAlchemy models for the GOG catalog database (catalog.db).
 Stores game metadata from GOGdb dumps and GOG API.
 """
 
-from luducat.plugins.sdk.json import json
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional
-
-from luducat.plugins.sdk.datetime import utc_now
+from typing import Any
 
 from sqlalchemy import (
     Boolean,
@@ -29,8 +26,11 @@ from sqlalchemy import (
     inspect,
     text,
 )
-from sqlalchemy.orm import DeclarativeBase, Session, scoped_session, relationship, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Session, relationship, scoped_session, sessionmaker
 from sqlalchemy.pool import NullPool
+
+from luducat.plugins.sdk.datetime import utc_now
+from luducat.plugins.sdk.json import json
 
 logger = logging.getLogger(__name__)
 
@@ -164,7 +164,7 @@ class GogGame(Base):
     # SQLAlchemy expire() replaces the Column value with a new object.
 
     @property
-    def developers(self) -> List[str]:
+    def developers(self) -> list[str]:
         cached = self.__dict__.get('_c_developers')
         raw = self._developers
         if cached is not None and cached[0] is raw:
@@ -174,12 +174,12 @@ class GogGame(Base):
         return val
 
     @developers.setter
-    def developers(self, value: List[str]):
+    def developers(self, value: list[str]):
         self._developers = json.dumps(value)
         self.__dict__.pop('_c_developers', None)
 
     @property
-    def publishers(self) -> List[str]:
+    def publishers(self) -> list[str]:
         cached = self.__dict__.get('_c_publishers')
         raw = self._publishers
         if cached is not None and cached[0] is raw:
@@ -189,12 +189,12 @@ class GogGame(Base):
         return val
 
     @publishers.setter
-    def publishers(self, value: List[str]):
+    def publishers(self, value: list[str]):
         self._publishers = json.dumps(value)
         self.__dict__.pop('_c_publishers', None)
 
     @property
-    def genres(self) -> List[str]:
+    def genres(self) -> list[str]:
         cached = self.__dict__.get('_c_genres')
         raw = self._genres
         if cached is not None and cached[0] is raw:
@@ -204,12 +204,12 @@ class GogGame(Base):
         return val
 
     @genres.setter
-    def genres(self, value: List[str]):
+    def genres(self, value: list[str]):
         self._genres = json.dumps(value)
         self.__dict__.pop('_c_genres', None)
 
     @property
-    def tags(self) -> List[str]:
+    def tags(self) -> list[str]:
         cached = self.__dict__.get('_c_tags')
         raw = self._tags
         if cached is not None and cached[0] is raw:
@@ -219,12 +219,12 @@ class GogGame(Base):
         return val
 
     @tags.setter
-    def tags(self, value: List[str]):
+    def tags(self, value: list[str]):
         self._tags = json.dumps(value)
         self.__dict__.pop('_c_tags', None)
 
     @property
-    def features(self) -> List[str]:
+    def features(self) -> list[str]:
         cached = self.__dict__.get('_c_features')
         raw = self._features
         if cached is not None and cached[0] is raw:
@@ -234,12 +234,12 @@ class GogGame(Base):
         return val
 
     @features.setter
-    def features(self, value: List[str]):
+    def features(self, value: list[str]):
         self._features = json.dumps(value)
         self.__dict__.pop('_c_features', None)
 
     @property
-    def screenshots(self) -> List[str]:
+    def screenshots(self) -> list[str]:
         cached = self.__dict__.get('_c_screenshots')
         raw = self._screenshots
         if cached is not None and cached[0] is raw:
@@ -249,12 +249,12 @@ class GogGame(Base):
         return val
 
     @screenshots.setter
-    def screenshots(self, value: List[str]):
+    def screenshots(self, value: list[str]):
         self._screenshots = json.dumps(value)
         self.__dict__.pop('_c_screenshots', None)
 
     @property
-    def user_tags(self) -> List[str]:
+    def user_tags(self) -> list[str]:
         cached = self.__dict__.get('_c_user_tags')
         raw = self._user_tags
         if cached is not None and cached[0] is raw:
@@ -264,12 +264,12 @@ class GogGame(Base):
         return val
 
     @user_tags.setter
-    def user_tags(self, value: List[str]):
+    def user_tags(self, value: list[str]):
         self._user_tags = json.dumps(value)
         self.__dict__.pop('_c_user_tags', None)
 
     @property
-    def languages(self) -> Dict[str, str]:
+    def languages(self) -> dict[str, str]:
         cached = self.__dict__.get('_c_languages')
         raw = self._languages
         if cached is not None and cached[0] is raw:
@@ -279,12 +279,12 @@ class GogGame(Base):
         return val
 
     @languages.setter
-    def languages(self, value: Dict[str, str]):
+    def languages(self, value: dict[str, str]):
         self._languages = json.dumps(value)
         self.__dict__.pop('_c_languages', None)
 
     @property
-    def downloads_json(self) -> Dict[str, Any]:
+    def downloads_json(self) -> dict[str, Any]:
         cached = self.__dict__.get('_c_downloads_json')
         raw = self._downloads_json
         if cached is not None and cached[0] is raw:
@@ -294,12 +294,12 @@ class GogGame(Base):
         return val
 
     @downloads_json.setter
-    def downloads_json(self, value: Dict[str, Any]):
+    def downloads_json(self, value: dict[str, Any]):
         self._downloads_json = json.dumps(value)
         self.__dict__.pop('_c_downloads_json', None)
 
     @property
-    def dlcs(self) -> List[Dict[str, Any]]:
+    def dlcs(self) -> list[dict[str, Any]]:
         cached = self.__dict__.get('_c_dlcs')
         raw = self._dlcs
         if cached is not None and cached[0] is raw:
@@ -309,12 +309,12 @@ class GogGame(Base):
         return val
 
     @dlcs.setter
-    def dlcs(self, value: List[Dict[str, Any]]):
+    def dlcs(self, value: list[dict[str, Any]]):
         self._dlcs = json.dumps(value)
         self.__dict__.pop('_c_dlcs', None)
 
     @property
-    def videos(self) -> List[Dict[str, Any]]:
+    def videos(self) -> list[dict[str, Any]]:
         cached = self.__dict__.get('_c_videos')
         raw = self._videos
         if cached is not None and cached[0] is raw:
@@ -324,7 +324,7 @@ class GogGame(Base):
         return val
 
     @videos.setter
-    def videos(self, value: List[Dict[str, Any]]):
+    def videos(self, value: list[dict[str, Any]]):
         self._videos = json.dumps(value)
         self.__dict__.pop('_c_videos', None)
 
@@ -344,12 +344,12 @@ class GogGame(Base):
         return val
 
     @links.setter
-    def links(self, value: Dict[str, str]):
+    def links(self, value: dict[str, str]):
         self._links = json.dumps(value)
         self.__dict__.pop('_c_links', None)
 
     @property
-    def editions(self) -> List[Dict[str, Any]]:
+    def editions(self) -> list[dict[str, Any]]:
         cached = self.__dict__.get('_c_editions')
         raw = self._editions
         if cached is not None and cached[0] is raw:
@@ -359,12 +359,12 @@ class GogGame(Base):
         return val
 
     @editions.setter
-    def editions(self, value: List[Dict[str, Any]]):
+    def editions(self, value: list[dict[str, Any]]):
         self._editions = json.dumps(value)
         self.__dict__.pop('_c_editions', None)
 
     @property
-    def includes_games(self) -> List[int]:
+    def includes_games(self) -> list[int]:
         cached = self.__dict__.get('_c_includes_games')
         raw = self._includes_games
         if cached is not None and cached[0] is raw:
@@ -374,12 +374,12 @@ class GogGame(Base):
         return val
 
     @includes_games.setter
-    def includes_games(self, value: List[int]):
+    def includes_games(self, value: list[int]):
         self._includes_games = json.dumps(value)
         self.__dict__.pop('_c_includes_games', None)
 
     @property
-    def is_included_in(self) -> List[int]:
+    def is_included_in(self) -> list[int]:
         cached = self.__dict__.get('_c_is_included_in')
         raw = self._is_included_in
         if cached is not None and cached[0] is raw:
@@ -389,12 +389,12 @@ class GogGame(Base):
         return val
 
     @is_included_in.setter
-    def is_included_in(self, value: List[int]):
+    def is_included_in(self, value: list[int]):
         self._is_included_in = json.dumps(value)
         self.__dict__.pop('_c_is_included_in', None)
 
     @property
-    def required_by(self) -> List[int]:
+    def required_by(self) -> list[int]:
         cached = self.__dict__.get('_c_required_by')
         raw = self._required_by
         if cached is not None and cached[0] is raw:
@@ -404,12 +404,12 @@ class GogGame(Base):
         return val
 
     @required_by.setter
-    def required_by(self, value: List[int]):
+    def required_by(self, value: list[int]):
         self._required_by = json.dumps(value)
         self.__dict__.pop('_c_required_by', None)
 
     @property
-    def requires(self) -> List[int]:
+    def requires(self) -> list[int]:
         cached = self.__dict__.get('_c_requires')
         raw = self._requires
         if cached is not None and cached[0] is raw:
@@ -419,12 +419,12 @@ class GogGame(Base):
         return val
 
     @requires.setter
-    def requires(self, value: List[int]):
+    def requires(self, value: list[int]):
         self._requires = json.dumps(value)
         self.__dict__.pop('_c_requires', None)
 
     @property
-    def localizations(self) -> List[Dict[str, Any]]:
+    def localizations(self) -> list[dict[str, Any]]:
         cached = self.__dict__.get('_c_localizations')
         raw = self._localizations
         if cached is not None and cached[0] is raw:
@@ -434,12 +434,12 @@ class GogGame(Base):
         return val
 
     @localizations.setter
-    def localizations(self, value: List[Dict[str, Any]]):
+    def localizations(self, value: list[dict[str, Any]]):
         self._localizations = json.dumps(value)
         self.__dict__.pop('_c_localizations', None)
 
     @property
-    def content_ratings(self) -> List[Dict[str, Any]]:
+    def content_ratings(self) -> list[dict[str, Any]]:
         cached = self.__dict__.get('_c_content_ratings')
         raw = self._content_ratings
         if cached is not None and cached[0] is raw:
@@ -449,12 +449,12 @@ class GogGame(Base):
         return val
 
     @content_ratings.setter
-    def content_ratings(self, value: List[Dict[str, Any]]):
+    def content_ratings(self, value: list[dict[str, Any]]):
         self._content_ratings = json.dumps(value)
         self.__dict__.pop('_c_content_ratings', None)
 
     @property
-    def price_json(self) -> Dict[str, Any]:
+    def price_json(self) -> dict[str, Any]:
         cached = self.__dict__.get('_c_price_json')
         raw = self._price_json
         if cached is not None and cached[0] is raw:
@@ -464,11 +464,11 @@ class GogGame(Base):
         return val
 
     @price_json.setter
-    def price_json(self, value: Dict[str, Any]):
+    def price_json(self, value: dict[str, Any]):
         self._price_json = json.dumps(value)
         self.__dict__.pop('_c_price_json', None)
 
-    def to_dict(self, include_description: bool = True) -> Dict[str, Any]:
+    def to_dict(self, include_description: bool = True) -> dict[str, Any]:
         """Convert to dictionary for metadata access
 
         Args:
@@ -654,6 +654,7 @@ class GogDatabase:
         Base.metadata.create_all(self.engine)
         self._migrate_columns()
         self._create_bundle_table()
+        self._create_pack_link_table()
         self._fix_false_free_flags()
 
     def _migrate_columns(self) -> None:
@@ -695,17 +696,17 @@ class GogDatabase:
         self._scoped.remove()
         self.engine.dispose()
 
-    def get_game(self, gogid: int) -> Optional[GogGame]:
+    def get_game(self, gogid: int) -> GogGame | None:
         """Get game by GOG ID"""
         return self.session.query(GogGame).populate_existing().filter(
             GogGame.gogid == gogid
         ).first()
 
-    def get_game_by_slug(self, slug: str) -> Optional[GogGame]:
+    def get_game_by_slug(self, slug: str) -> GogGame | None:
         """Look up a game by its URL slug."""
         return self.session.query(GogGame).filter(GogGame.slug == slug).first()
 
-    def get_all_games(self, include_dlc: bool = False) -> List[GogGame]:
+    def get_all_games(self, include_dlc: bool = False) -> list[GogGame]:
         """Get all games from catalog"""
         query = self.session.query(GogGame)
         if not include_dlc:
@@ -719,7 +720,7 @@ class GogDatabase:
             query = query.filter(GogGame.type == "game")
         return query.count()
 
-    def get_all_gogids(self, include_dlc: bool = False) -> List[int]:
+    def get_all_gogids(self, include_dlc: bool = False) -> list[int]:
         """Get all GOG IDs (for sync checking)"""
         query = self.session.query(GogGame.gogid)
         if not include_dlc:
@@ -744,7 +745,7 @@ class GogDatabase:
         else:
             self.session.add(game)
 
-    def get_unenriched_owned_gogids(self, owned_gogids: List[int]) -> List[int]:
+    def get_unenriched_owned_gogids(self, owned_gogids: list[int]) -> list[int]:
         """Get owned game IDs that haven't been enriched via products API"""
         if not owned_gogids:
             return []
@@ -754,7 +755,7 @@ class GogDatabase:
         ).all()
         return [row[0] for row in results]
 
-    def get_catalog_unenriched_gogids(self, owned_gogids: List[int]) -> List[int]:
+    def get_catalog_unenriched_gogids(self, owned_gogids: list[int]) -> list[int]:
         """Get owned game IDs that haven't been enriched via catalog API.
 
         Args:
@@ -771,7 +772,7 @@ class GogDatabase:
         ).all()
         return [row[0] for row in results]
 
-    def get_gap_games(self, owned_gogids: List[int]) -> List[int]:
+    def get_gap_games(self, owned_gogids: list[int]) -> list[int]:
         """Get owned game IDs that have no GOGdb or catalog enrichment.
 
         These are games from getFilteredProducts that need gap-filling.
@@ -802,7 +803,7 @@ class GogDatabase:
         """Rollback pending changes"""
         self.session.rollback()
 
-    def bulk_insert_games(self, games: List[GogGame]) -> int:
+    def bulk_insert_games(self, games: list[GogGame]) -> int:
         """Bulk insert games (skip existing)
 
         Returns:
@@ -821,8 +822,8 @@ class GogDatabase:
         return len(new_games)
 
     def get_games_metadata_bulk(
-        self, gogids: List[int]
-    ) -> Dict[int, Dict[str, Any]]:
+        self, gogids: list[int]
+    ) -> dict[int, dict[str, Any]]:
         """Get metadata for multiple games efficiently
 
         Defers heavy text columns (descriptions, changelog, downloads)
@@ -873,6 +874,48 @@ class GogDatabase:
                 "ON gog_bundles(bundle_id)"
             ))
 
+    def _create_pack_link_table(self) -> None:
+        """Create gog_pack_links: store pages of packs, for games GOG sells only inside one."""
+        with self.engine.begin() as conn:
+            conn.execute(text(
+                "CREATE TABLE IF NOT EXISTS gog_pack_links ("
+                "  bundle_id INTEGER PRIMARY KEY,"
+                "  title TEXT NOT NULL DEFAULT '',"
+                "  store_link TEXT NOT NULL"
+                ")"
+            ))
+
+    def store_pack_links(self, packs: dict[int, tuple], complete: bool) -> int:
+        """Remember pack store pages from a catalog walk, bundle id to (title, store_link).
+
+        A complete walk replaces the table, so packs GOG stopped selling
+        disappear; a partial walk only adds and updates.
+        """
+        rows = [
+            {"bid": bid, "title": title or "", "link": link}
+            for bid, (title, link) in packs.items()
+            if isinstance(bid, int) and bid > 0 and link
+        ]
+        with self.engine.begin() as conn:
+            if complete:
+                conn.execute(text("DELETE FROM gog_pack_links"))
+            if rows:
+                conn.execute(text(
+                    "INSERT OR REPLACE INTO gog_pack_links (bundle_id, title, store_link) "
+                    "VALUES (:bid, :title, :link)"
+                ), rows)
+        return len(rows)
+
+    def get_pack_link_for_game(self, game_id: int) -> tuple | None:
+        """(title, store_link) of a pack in the store that contains this game, or None."""
+        with self.engine.connect() as conn:
+            row = conn.execute(text(
+                "SELECT p.title, p.store_link FROM gog_bundles b "
+                "JOIN gog_pack_links p ON p.bundle_id = b.bundle_id "
+                "WHERE b.game_id = :gid ORDER BY p.title, p.bundle_id LIMIT 1"
+            ), {"gid": game_id}).first()
+        return (row[0], row[1]) if row else None
+
     def rebuild_bundle_map(self) -> int:
         """Rebuild gog_bundles from is_included_in data on all GogGame rows.
 
@@ -907,7 +950,7 @@ class GogDatabase:
         logger.info("Rebuilt bundle map: %d mappings", count)
         return count
 
-    def get_bundle_ids(self, game_id: int) -> List[int]:
+    def get_bundle_ids(self, game_id: int) -> list[int]:
         """Get bundle IDs that contain this game."""
         with self.engine.connect() as conn:
             rows = conn.execute(
@@ -916,7 +959,7 @@ class GogDatabase:
             ).fetchall()
         return [row[0] for row in rows]
 
-    def get_games_in_bundle(self, bundle_id: int) -> List[int]:
+    def get_games_in_bundle(self, bundle_id: int) -> list[int]:
         """Get game IDs contained in a bundle."""
         with self.engine.connect() as conn:
             rows = conn.execute(

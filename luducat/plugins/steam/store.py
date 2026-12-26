@@ -32,6 +32,7 @@ from luducat.plugins.sdk.miss_cache import LookupMissCache
 from luducat.plugins.sdk.network import RequestException, RequestTimeout, is_online
 
 from .app_type_cache import AppTypeCache
+from .appinfo_shards import AppInfoFormatError, read_client_app_info
 
 # Import family sharing API
 from .family_api import (
@@ -61,6 +62,15 @@ from .vdf_scanner import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _stated(checked: set | None, app_id: str) -> int | None:
+    """A status flag for one game: 1 or 0 from a check that ran, else None."""
+    return None if checked is None else int(app_id in checked)
+
+
+# App types that become library entries; open betas belong there too (Stefan, 2026-12-26)
+_LIBRARY_APP_TYPES = frozenset({"game", "beta"})
 
 
 class SteamStore(AbstractGameStore):
@@ -94,9 +104,9 @@ class SteamStore(AbstractGameStore):
         # Maps app_id -> owner_steamid (or None if owner unknown)
         self._family_shared_apps: dict[str, str | None] = {}
         self._family_sharing_warning: str | None = None
-        # Steam status tracking sets (populated during sync)
-        self._private_app_ids: set = set()
-        self._delisted_app_ids: set = set()
+        # Results of the status checks; None until a check ran in a sync
+        self._private_app_ids: set | None = None
+        self._delisted_app_ids: set | None = None
         self._title_index: dict[str, int] | None = None
         # Playtime data from last fetch_user_games() call, consumed by get_playtime_sync_data()
         self._playtime_cache: dict[str, dict[str, Any]] | None = None
@@ -106,9 +116,11 @@ class SteamStore(AbstractGameStore):
         # Owned ids from the last fetch_user_games(); get_ids_needing_refetch()
         # intersects the catalog's unfinished rows with it
         self._synced_user_app_ids: set[str] | None = None
-        # Set when gap games exist but userdata could not verify them;
+        # Set when this fetch cannot vouch for the whole owned set (a cancel, no userdata);
         # the sync pipeline must skip stale removal then
         self._ownership_signal_incomplete: bool = False
+        # The account's own userdata list; never stale, whatever the type lookups said
+        self._account_owned_ids: set[str] | None = None
 
     @property
     def store_name(self) -> str:
@@ -385,7 +397,7 @@ class SteamStore(AbstractGameStore):
             manager = self._get_manager()
             return manager.api_client.resolve_vanity_url(vanity_name)
         except Exception as e:
-            logger.debug(f"Vanity URL resolution failed for '{vanity_name}': {e}")
+            logger.debug("Vanity URL resolution failed: %s", type(e).__name__)
             return None
 
     async def fetch_user_games(
@@ -430,7 +442,7 @@ class SteamStore(AbstractGameStore):
         unfinished = sorted(
             appid for (appid,) in rows
             if str(appid) in owned
-            and str(appid) not in self._delisted_app_ids
+            and str(appid) not in (self._delisted_app_ids or ())
             and appid not in misses
         )
         if unfinished:
@@ -459,6 +471,8 @@ class SteamStore(AbstractGameStore):
             AuthenticationError: If not authenticated
             NetworkError: If API request fails
         """
+        # Set again further down when this fetch cannot vouch for the whole owned set.
+        self._ownership_signal_incomplete = False
         if not self.is_authenticated():
             raise AuthenticationError("Not authenticated")
 
@@ -529,7 +543,7 @@ class SteamStore(AbstractGameStore):
             # Check if family sharing is enabled (skip if cancelled)
             include_family_shared = self.get_setting("include_family_shared")
             if cancel_check and cancel_check():
-                return app_ids
+                return self._partial_owned_list(app_ids)
             if include_family_shared:
                 logger.debug("Family sharing enabled, fetching borrowed games for %s", steam_id)
                 # Get borrowed games (excludes owned games) - API first, legacy fallback
@@ -547,31 +561,36 @@ class SteamStore(AbstractGameStore):
                     include_family_shared,
                 )
 
-            # Clear status tracking from previous syncs
-            self._private_app_ids = set()
-            self._delisted_app_ids = set()
+            # None = not checked in this sync: the flags in the library stay.
+            # A check that is switched off leaves an empty set: no flags.
+            self._private_app_ids = None
+            self._delisted_app_ids = None
 
             # Detect private apps (games hidden on user's Steam profile)
             if cancel_check and cancel_check():
-                return app_ids
+                return self._partial_owned_list(app_ids)
             if self.get_setting("detect_private_apps"):
                 token = self._get_access_token_for_private_apps(steam_id)
                 if token:
                     self._private_app_ids = self._fetch_private_app_list(token)
                 else:
                     logger.info("No access token — skipping private app detection")
+            else:
+                self._private_app_ids = set()
 
             # Detect delisted games (no longer in public Steam catalog)
             if cancel_check and cancel_check():
-                return app_ids
+                return self._partial_owned_list(app_ids)
             if self.get_setting("detect_delisted_games"):
                 self._delisted_app_ids = self._detect_delisted_apps(
                     owned_app_ids, api_key,
                 )
+            else:
+                self._delisted_app_ids = set()
 
             # Gap-fill: detect games the API missed via browser userdata
             if cancel_check and cancel_check():
-                return app_ids
+                return self._partial_owned_list(app_ids)
 
             gap_additions = self._apply_gap_filler(
                 owned_app_ids, api_key,
@@ -595,6 +614,14 @@ class SteamStore(AbstractGameStore):
             raise
         except Exception as e:
             raise NetworkError(f"Failed to fetch user games: {e}") from e
+
+    def _partial_owned_list(self, app_ids: list[str]) -> list[str]:
+        """A list cut short by a cancel: the API part only, without the private,
+        delisted and gap-filled games, so stale removal must not trust it."""
+        self._ownership_signal_incomplete = True
+        logger.info("Steam fetch cancelled after %d API games, ownership incomplete",
+                    len(app_ids))
+        return app_ids
 
     # EStoreAppType protobuf enum values
     _STORE_APP_TYPES = {
@@ -623,14 +650,17 @@ class SteamStore(AbstractGameStore):
         """
         self._gap_app_ids = set()
         self._ownership_signal_incomplete = False
+        self._account_owned_ids = None
         gap_cache_path = Path(self.cache_dir) / "gap_games.json"
         userdata_ids = self._fetch_userdata_owned_apps()
 
         if not userdata_ids:
+            # No owned list from the account (logged out, HTTP error, cleared cache): the gap
+            # games already in the library are not known, so nothing may count as removed.
+            self._ownership_signal_incomplete = True
             cached = self._load_gap_cache(gap_cache_path)
             if not cached:
                 return []
-            self._ownership_signal_incomplete = True
             known = known_ids if known_ids is not None else set(owned_app_ids)
             restored = [g for g in cached if g not in known]
             if restored:
@@ -641,6 +671,8 @@ class SteamStore(AbstractGameStore):
                 )
             return restored
 
+        # The account's own list: none of these is ever stale, whatever its type lookup said
+        self._account_owned_ids = {str(a) for a in userdata_ids}
         api_ints = {int(a) for a in owned_app_ids}
         gap = userdata_ids - api_ints
         if not gap:
@@ -650,17 +682,49 @@ class SteamStore(AbstractGameStore):
         logger.info("Steam ownership gap: %d apps", len(gap))
         cache = AppTypeCache(Path(self.cache_dir) / "app_types.db")
         try:
+            self._resolve_types_from_client_cache(gap, cache)
             self._resolve_types_via_store_browse(
                 gap, cache, api_key, cancel_check=cancel_check,
             )
             gap_games = self._collect_gap_games(
                 owned_app_ids, userdata_ids, cache,
             )
-            self._save_gap_cache(gap_cache_path, gap_games)
+            types = cache.get_cached_types(gap)
+            # A failed or throttled lookup must not drop a cached gap game the account still lists;
+            # what the account no longer lists goes, so it cannot come back on a logged-out sync.
+            still_unknown = [g for g in self._load_gap_cache(gap_cache_path)
+                             if g.isdigit() and int(g) in gap and types.get(int(g)) is None]
+            self._save_gap_cache(gap_cache_path, sorted(set(gap_games) | set(still_unknown), key=int))
             self._gap_app_ids = set(gap_games)
             return gap_games
         finally:
             cache.close()
+
+    def _resolve_types_from_client_cache(self, appids: set[int], cache) -> None:
+        """The only source for region-locked and delisted apps, which the store answers without a
+        type and name (lud-tfv3); open betas belong in the library (Stefan, 2026-12-19)."""
+        if not self.has_local_data_consent():
+            return
+        known = cache.get_cached_types(appids)
+        names = cache.get_names(appids)
+        wanted = {a for a in appids
+                  if known.get(a) is None or (known[a] in _LIBRARY_APP_TYPES and a not in names)}
+        if not wanted:
+            return
+        steam_path = find_steam_path(self._get_steam_path_setting() or None)
+        appinfo_dir = Path(steam_path) / "appcache" / "appinfo" if steam_path else None
+        if not appinfo_dir or not appinfo_dir.is_dir():
+            logger.debug("No Steam client app info cache found")
+            return
+        try:
+            info = read_client_app_info(appinfo_dir, wanted)
+        except (AppInfoFormatError, OSError) as e:
+            logger.warning("Steam client app info cache not read: %s", e)
+            return
+        entries = [(a, i.app_type, i.name) for a, i in info.items() if i.app_type]
+        cache.store_client_info(entries)
+        logger.info("Steam client cache answered %d of %d gap apps without type or name",
+                    len(entries), len(wanted))
 
     def _fetch_userdata_owned_apps(self) -> set[int]:
         """Fetch full owned app list from Steam's dynamic store userdata.
@@ -885,7 +949,8 @@ class SteamStore(AbstractGameStore):
         userdata_app_ids: set[int],
         cache,
     ) -> list[str]:
-        """Return app ID strings for gap entries confirmed as type==game."""
+        """Return app ID strings for gap entries confirmed as a game or an open beta, which belongs
+        in the library too (Stefan, 2026-12-26)."""
         if not userdata_app_ids:
             return []
 
@@ -897,7 +962,7 @@ class SteamStore(AbstractGameStore):
         cached = cache.get_cached_types(gap)
         return [
             str(appid) for appid, app_type in cached.items()
-            if app_type == "game"
+            if app_type in _LIBRARY_APP_TYPES
         ]
 
     @staticmethod
@@ -916,13 +981,17 @@ class SteamStore(AbstractGameStore):
                 return []
             data = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(data, list):
-                return data
+                return [g for g in data if isinstance(g, str) and g.isascii() and g.isdigit()]
         except (OSError, json.JSONDecodeError) as e:
             logger.debug("Could not load gap-filler cache: %s", e)
         return []
 
-    def _fetch_private_app_list(self, access_token: str) -> set[str]:
-        """Fetch app IDs marked private on user's Steam profile."""
+    def _fetch_private_app_list(self, access_token: str) -> set[str] | None:
+        """Fetch app IDs marked private on user's Steam profile.
+
+        None when Steam gave no usable answer: "none private" must not be
+        read from a failed request.
+        """
         url = "https://api.steampowered.com/IAccountPrivateAppsService/GetPrivateAppList/v1/"
         try:
             response = self.http.get(
@@ -932,7 +1001,7 @@ class SteamStore(AbstractGameStore):
                 logger.warning(
                     "GetPrivateAppList failed: HTTP %d", response.status_code,
                 )
-                return set()
+                return None
 
             data = response.json()
             logger.debug("GetPrivateAppList raw response: %s", data)
@@ -950,10 +1019,10 @@ class SteamStore(AbstractGameStore):
                 return set()
 
             logger.warning("Unexpected GetPrivateAppList format: %s", resp)
-            return set()
+            return None
         except Exception as e:
             logger.warning("Private app detection failed: %s", e)
-            return set()
+            return None
 
     def _get_access_token_for_private_apps(self, steam_id: str) -> str | None:
         """Acquire a WebAPI access token via browser cookies (family_api pattern)."""
@@ -975,8 +1044,12 @@ class SteamStore(AbstractGameStore):
 
     def _detect_delisted_apps(
         self, owned_app_ids: set[str], api_key: str,
-    ) -> set[str]:
-        """Detect owned games not in the public Steam store catalog."""
+    ) -> set[str] | None:
+        """Detect owned games not in the public Steam store catalog.
+
+        None when the catalog could not be read to its end: against a
+        partial list every owned game behind the last page looks delisted.
+        """
         url = "https://api.steampowered.com/IStoreService/GetAppList/v1/"
         try:
             catalog_ids: set[int] = set()
@@ -996,9 +1069,7 @@ class SteamStore(AbstractGameStore):
                         "GetAppList failed on page %d: HTTP %d",
                         page + 1, response.status_code,
                     )
-                    if catalog_ids:
-                        break
-                    return set()
+                    return None
 
                 data = response.json().get("response", {})
                 apps = data.get("apps", [])
@@ -1018,7 +1089,7 @@ class SteamStore(AbstractGameStore):
 
             if not catalog_ids:
                 logger.warning("Empty app list from IStoreService")
-                return set()
+                return None
 
             logger.info("Fetched %d apps from Steam catalog", len(catalog_ids))
 
@@ -1030,7 +1101,7 @@ class SteamStore(AbstractGameStore):
             return delisted_strs
         except Exception as e:
             logger.warning("Delisted game detection failed: %s", e)
-            return set()
+            return None
 
     def _store_basic_game_info(self, games: list[dict]) -> None:
         """Store basic game info from GetOwnedGames response
@@ -1259,7 +1330,6 @@ class SteamStore(AbstractGameStore):
                 name = player.get("personaname")
                 if sid and name:
                     result[sid] = name
-                    logger.debug(f"Resolved {sid} -> {name}")
 
             logger.info(f"Resolved {len(result)}/{len(steamids)} Steam names")
             return result
@@ -1298,19 +1368,19 @@ class SteamStore(AbstractGameStore):
                 "free_spots": family_group.free_spots,
             }
 
-            logger.debug(f"Family group data: {group_data}")
+            # Names of family members and of the family stay out of the log; Steam IDs
+            # are masked by the log filter.
             for m in family_group.members:
-                nick = name_map.get(m.steamid, m.steamid)
                 logger.debug(
-                    "  Member %s (%s): role=%d, joined=%d, cooldown=%d",
-                    nick, m.steamid, m.role, m.time_joined,
-                    m.cooldown_seconds_remaining,
+                    "  Member %s: role=%d, joined=%d, cooldown=%d, name resolved=%s",
+                    m.steamid, m.role, m.time_joined,
+                    m.cooldown_seconds_remaining, m.steamid in name_map,
                 )
 
             # Update settings in-place to preserve plugin manager reference
-            self._settings["family_group"] = group_data
+            self.set_setting("family_group", group_data)
 
-            logger.info(f"Cached family group '{family_group.name}' with {len(members)} members")
+            logger.info("Cached family group with %d members", len(members))
         except Exception as e:
             logger.debug(f"Failed to cache family group: {e}")
 
@@ -1403,8 +1473,8 @@ class SteamStore(AbstractGameStore):
                     sg,
                     family_shared=fs,
                     family_shared_owner=fs_owner,
-                    is_private_app=1 if app_id_str in self._private_app_ids else 0,
-                    is_delisted=1 if app_id_str in self._delisted_app_ids else 0,
+                    is_private_app=_stated(self._private_app_ids, app_id_str),
+                    is_delisted=_stated(self._delisted_app_ids, app_id_str),
                 )
                 if game:
                     games.append(game)
@@ -1440,10 +1510,10 @@ class SteamStore(AbstractGameStore):
     def _convert_game(
         self,
         scraper_game,
-        family_shared: int = 0,
+        family_shared: int | None = None,
         family_shared_owner: str | None = None,
-        is_private_app: int = 0,
-        is_delisted: int = 0,
+        is_private_app: int | None = None,
+        is_delisted: int | None = None,
     ) -> Game | None:
         """Convert steamscraper Game to plugin Game format
 

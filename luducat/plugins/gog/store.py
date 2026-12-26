@@ -11,21 +11,25 @@ Provides GOG.com game library integration via:
 
 import logging
 import re
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from luducat.plugins.base import Game, Lookup, PluginError, StorePlugin
 from luducat.plugins.sdk.constants import USER_AGENT
 from luducat.plugins.sdk.datetime import utc_now
-from luducat.plugins.base import Game, Lookup, PluginError, StorePlugin
 from luducat.plugins.sdk.lookup import ON_MISS_MAX_WAIT_SECONDS
 from luducat.plugins.sdk.miss_cache import LookupMissCache
 from luducat.plugins.sdk.network import RequestException, is_online
+
 from .database import GogDatabase, GogGame
-from .gogdb_importer import GogdbImporter, GogdbUnavailable
 from .galaxy_db import (
-    get_playtime_data as _galaxy_get_playtime,
     get_installed_games_batch as _galaxy_get_installed,
 )
+from .galaxy_db import (
+    get_playtime_data as _galaxy_get_playtime,
+)
+from .gogdb_importer import GogdbImporter, GogdbUnavailable
 
 if TYPE_CHECKING:
     from .gog_api import GogApiClient
@@ -47,7 +51,7 @@ class _RecordUnavailable(Exception):
 IMPORT_FRESHNESS_DAYS = 30
 
 
-def _fix_gog_cdn_url(url: Optional[str]) -> Optional[str]:
+def _fix_gog_cdn_url(url: str | None) -> str | None:
     """Ensure GOG CDN URLs have a file extension.
 
     The owned-games API returns image hashes without extensions but the CDN
@@ -68,14 +72,14 @@ _NUMBERED_CDN_RE = re.compile(
 )
 
 
-def _is_horizontal_gog_url(url: Optional[str]) -> bool:
+def _is_horizontal_gog_url(url: str | None) -> bool:
     """Detect numbered-CDN URLs which are always horizontal product banners."""
     if not url:
         return False
     return bool(_NUMBERED_CDN_RE.match(url))
 
 
-def _force_vertical_cover(url: Optional[str]) -> Optional[str]:
+def _force_vertical_cover(url: str | None) -> str | None:
     """Rewrite horizontal GOG product images to vertical covers.
 
     The getFilteredProducts API ``image`` field yields a horizontal 1600x740
@@ -127,11 +131,13 @@ class GogStore(StorePlugin):
 
     def __init__(self, config_dir: Path, cache_dir: Path, data_dir: Path):
         super().__init__(config_dir, cache_dir, data_dir)
-        self._db: Optional[GogDatabase] = None
-        self._api_client: Optional["GogApiClient"] = None
+        self._db: GogDatabase | None = None
+        self._api_client: GogApiClient | None = None
         self._browser_cookies_checked = False
-        self._title_index: Optional[Dict[str, int]] = None
-        self._cached_catalog: Optional[Dict] = None
+        # (gog-al cookie, user id it belongs to); see get_account_identifier
+        self._account_id_cache: tuple[str, str] | None = None
+        self._title_index: dict[str, int] | None = None
+        self._cached_catalog: dict | None = None
 
     @property
     def store_name(self) -> str:
@@ -252,29 +258,27 @@ class GogStore(StorePlugin):
         self._check_browser_cookies()
         return self._has_valid_cookies()
 
-    def get_account_identifier(self) -> Optional[str]:
-        """Return a stable GOG user ID for account change detection.
+    def get_account_identifier(self) -> str | None:
+        """Return the GOG user id of the account the stored login belongs to.
 
-        The gog_al cookie rotates on every browser session so it cannot
-        be compared across syncs. On first use, discovers the user ID
-        via the bootstrap endpoint and caches it as a plugin setting.
+        Asked once per gog-al cookie and never stored: a new cookie can
+        belong to another account. None when GOG does not answer.
         """
-        stored = self.get_setting("gog_user_id")
-        if stored:
-            return str(stored)
-        if not self._has_valid_cookies():
+        cookie = self.get_credential("gog_al")
+        if not cookie:
             return None
+        if self._account_id_cache and self._account_id_cache[0] == cookie:
+            return self._account_id_cache[1]
         try:
-            api = self._get_api_client()
-            data = api.get_user_data_by_cookie()
-            if data:
-                uid = data.get("id") or data.get("userId")
-                if uid:
-                    self.set_setting("gog_user_id", str(uid))
-                    return str(uid)
+            data = self._get_api_client().get_user_data_by_cookie()
         except Exception as e:
             logger.debug("Could not fetch GOG user ID: %s", e)
-        return None
+            return None
+        uid = (data or {}).get("id") or (data or {}).get("userId")
+        if not uid:
+            return None
+        self._account_id_cache = (cookie, str(uid))
+        return str(uid)
 
     def get_auth_status(self) -> tuple:
         """Get authentication status with details
@@ -292,8 +296,8 @@ class GogStore(StorePlugin):
                 _logged_in, browser = get_login_status(self.COOKIE_DOMAIN, self.REQUIRED_COOKIE)
                 if browser:
                     return True, _("Connected ({browser})").format(browser=browser)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("GOG login status: browser not determined: %s", e)
 
             return True, _("Connected")
         else:
@@ -348,7 +352,7 @@ class GogStore(StorePlugin):
             return True
         return False
 
-    def handle_cookies(self, cookies: Dict[str, str]) -> bool:
+    def handle_cookies(self, cookies: dict[str, str]) -> bool:
         """Store authentication cookies from browser
 
         Args:
@@ -369,9 +373,9 @@ class GogStore(StorePlugin):
 
     async def fetch_user_games(
         self,
-        status_callback: Optional[Any] = None,
-        cancel_check: Optional[Callable[[], bool]] = None,
-    ) -> List[str]:
+        status_callback: Any | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> list[str]:
         """Fetch list of user's owned game IDs from GOG API.
 
         Also harvests basic metadata from getFilteredProducts response
@@ -390,6 +394,7 @@ class GogStore(StorePlugin):
             return []
 
         from datetime import datetime
+
         from luducat.plugins.sdk.config import get_config_value
 
         # Log last scan age for debugging
@@ -400,8 +405,9 @@ class GogStore(StorePlugin):
                 logger.debug(f"Last GOG data scan: {last_scanned} ({age.days} days ago)")
             else:
                 logger.debug("No previous GOG data scan recorded")
-        except Exception:
-            pass
+        except Exception as e:
+            # Only feeds a debug line; must never break the owned-games fetch.
+            logger.debug("Last GOG data scan time unreadable: %s", e)
 
         logger.info("Fetching owned games from GOG API")
         try:
@@ -425,17 +431,19 @@ class GogStore(StorePlugin):
             try:
                 from luducat.plugins.sdk.config import set_config_value
                 set_config_value("gog.gogdb_last_scanned", datetime.now().isoformat())
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("Could not record the GOG data scan time: %s", e)
 
             app_ids = [str(gogid) for gogid in owned_ids]
 
-            # Detect delisted games: owned but no longer in GOG catalog
-            # Round 1: catalog delta (owned - catalog = candidates)
-            # Round 2: bundle resolution (filter out re-packaged games)
-            self._delisted_app_ids = set()
+            # Delisted: owned, not in the catalog, and in no pack that still is.
+            # None = not checked in this sync, the library's flags stay;
+            # switched off leaves an empty set, no flags.
+            self._delisted_app_ids = None
             self._catalog_id_strs = None
-            if self.get_setting("detect_delisted_games"):
+            if not self.get_setting("detect_delisted_games"):
+                self._delisted_app_ids = set()
+            else:
                 try:
                     api = self._get_api_client()
                     catalog, complete = await api.fetch_full_catalog(
@@ -444,6 +452,7 @@ class GogStore(StorePlugin):
                     )
                     # Enrichment can use a partial walk; only delisting needs the whole catalog
                     self._cached_catalog = catalog or None
+                    self._remember_pack_links(catalog, complete)
                     if not complete:
                         # Owned games after the last page read would all look delisted
                         logger.warning("Catalog walk incomplete - skipping delisted detection")
@@ -492,7 +501,7 @@ class GogStore(StorePlugin):
             logger.error(f"Failed to fetch owned games: {e}")
             raise PluginError(f"Failed to fetch owned games: {e}") from e
 
-    def _upsert_basic_metadata(self, product_dicts: List[Dict[str, Any]]) -> None:
+    def _upsert_basic_metadata(self, product_dicts: list[dict[str, Any]]) -> None:
         """Upsert basic metadata from getFilteredProducts into catalog.db.
 
         This ensures every owned game has at least title, cover, platforms,
@@ -579,10 +588,10 @@ class GogStore(StorePlugin):
 
     async def _enrich_gap_games(
         self,
-        owned_ids: List[int],
-        status_callback: Optional[Any] = None,
-        cancel_check: Optional[Callable[[], bool]] = None,
-    ) -> Dict[str, int]:
+        owned_ids: list[int],
+        status_callback: Any | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> dict[str, int]:
         """Enrich owned games that have no GOGdb or catalog data (3-tier strategy).
 
         Tier 2: Fetch individual product.json from GOGdb.org
@@ -666,9 +675,9 @@ class GogStore(StorePlugin):
 
     async def _enrich_bulk_catalog(
         self,
-        status_callback: Optional[Any] = None,
-        cancel_check: Optional[Callable[[], bool]] = None,
-    ) -> Dict[str, int]:
+        status_callback: Any | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> dict[str, int]:
         """Bulk-enrich ALL owned games from the GOG catalog API.
 
         Two-phase:
@@ -691,10 +700,11 @@ class GogStore(StorePlugin):
         self._cached_catalog = None
         if not catalog:
             api = self._get_api_client()
-            catalog, _complete = await api.fetch_full_catalog(
+            catalog, complete = await api.fetch_full_catalog(
                 status_callback=status_callback,
                 cancel_check=cancel_check,
             )
+            self._remember_pack_links(catalog, complete)
 
         if cancel_check and cancel_check():
             return {"catalog_fetched": len(catalog), "enriched": 0, "errors": 0}
@@ -783,8 +793,9 @@ class GogStore(StorePlugin):
         CATALOG_FRESHNESS_DAYS = 21
 
         # Check freshness timer
-        from luducat.plugins.sdk.config import get_config_value, set_config_value
         from datetime import datetime, timedelta
+
+        from luducat.plugins.sdk.config import get_config_value, set_config_value
 
         last_scan = get_config_value("gog.catalog_last_scanned")
         needs_refresh = True
@@ -887,7 +898,7 @@ class GogStore(StorePlugin):
         existing.last_updated = utc_now()
 
     def _apply_catalog_data(
-        self, existing: GogGame, catalog: Dict[str, Any]
+        self, existing: GogGame, catalog: dict[str, Any]
     ) -> None:
         """Apply catalog API data to an existing game record.
 
@@ -979,8 +990,8 @@ class GogStore(StorePlugin):
         existing.last_updated = utc_now()
 
     async def fetch_game_metadata(
-        self, app_ids: List[str], download_images: bool = False
-    ) -> List[Game]:
+        self, app_ids: list[str], download_images: bool = False
+    ) -> list[Game]:
         """Fetch game metadata from catalog database, with GOG products API fallback.
 
         Sync flow:
@@ -1033,7 +1044,7 @@ class GogStore(StorePlugin):
         logger.info(f"fetch_game_metadata: {len(games)} added, {skipped} skipped (no metadata)")
         return games
 
-    async def _fetch_from_products_api(self, gogid: int) -> Optional[GogGame]:
+    async def _fetch_from_products_api(self, gogid: int) -> GogGame | None:
         """Fetch a single game from GOG's public products API and cache it.
 
         Args:
@@ -1103,7 +1114,7 @@ class GogStore(StorePlugin):
         game.changelog = metadata.get("changelog")
         return game
 
-    def _apply_products_api_data(self, game, metadata: Dict[str, Any]) -> None:
+    def _apply_products_api_data(self, game, metadata: dict[str, Any]) -> None:
         """Apply products API metadata to an existing GogGame record."""
         # Only overwrite if the field is currently empty/default
         if not game.description and metadata.get("description"):
@@ -1174,15 +1185,40 @@ class GogStore(StorePlugin):
             tags=gog_game.tags,
         )
 
+    def _remember_pack_links(self, catalog: dict | None, complete: bool) -> None:
+        """Keep the store pages of packs from a catalog walk (pack-only games link there)."""
+        if not catalog:
+            return
+        packs = {
+            gid: (data.get("title") or "", data.get("store_link") or "")
+            for gid, data in catalog.items()
+            if data.get("product_type") == "pack"
+        }
+        try:
+            count = self._get_db().store_pack_links(packs, complete)
+            logger.info("GOG pack store pages: %d (complete walk: %s)", count, complete)
+        except Exception as e:
+            logger.warning("Could not store GOG pack store pages: %s", e)
+
+    def _pack_store_link(self, game) -> str | None:
+        """Store page of a pack, for a game GOG does not sell on its own (Fallout NV, Dungeon Siege)."""
+        if game is None or game.is_available is not False:
+            return None
+        pack = self._get_db().get_pack_link_for_game(game.gogid)
+        return pack[1] if pack else None
+
     def get_store_page_url(self, app_id: str) -> str:
         """Get URL to game's GOG store page"""
         db = self._get_db()
         game = db.get_game(int(app_id))
+        pack_link = self._pack_store_link(game)
+        if pack_link:
+            return pack_link
         if game and game.slug:
             return f"https://www.gog.com/game/{game.slug}"
         return f"https://www.gog.com/en/game/{app_id}"
 
-    def get_game_metadata(self, app_id: str) -> Optional[Dict[str, Any]]:
+    def get_game_metadata(self, app_id: str) -> dict[str, Any] | None:
         """Get metadata for a single game from plugin's database"""
         db = self._get_db()
         game = db.get_game(int(app_id))
@@ -1191,8 +1227,8 @@ class GogStore(StorePlugin):
         return None
 
     def get_games_metadata_bulk(
-        self, app_ids: List[str]
-    ) -> Dict[str, Dict[str, Any]]:
+        self, app_ids: list[str]
+    ) -> dict[str, dict[str, Any]]:
         """Get metadata for multiple games efficiently
 
         Returns metadata in standardized format expected by game_service.
@@ -1207,7 +1243,7 @@ class GogStore(StorePlugin):
             for gogid, meta in result.items()
         }
 
-    def _standardize_metadata(self, gog_meta: Dict[str, Any]) -> Dict[str, Any]:
+    def _standardize_metadata(self, gog_meta: dict[str, Any]) -> dict[str, Any]:
         """Convert GOG metadata dict to standardized format
 
         Maps GOG-specific field names to the standard names expected by game_service.
@@ -1229,7 +1265,7 @@ class GogStore(StorePlugin):
 
         # Build per-platform release_date dict
         release_date_str = gog_meta.get("release_date", "")
-        release_dates_dict: Dict[str, str] = {}
+        release_dates_dict: dict[str, str] = {}
         if release_date_str:
             from luducat.plugins.sdk.datetime import parse_release_date
             parsed = parse_release_date(release_date_str)
@@ -1309,6 +1345,12 @@ class GogStore(StorePlugin):
                 links_dict["store"] = store_link
         elif slug and "store" not in links_dict:
             links_dict["store"] = f"https://www.gog.com/game/{slug}"
+        # Not sold on its own: the own product page redirects to the catalog,
+        # the pack that contains it is what GOG actually sells.
+        if gog_meta.get("is_available") is False and gog_meta.get("gogid"):
+            pack = self._get_db().get_pack_link_for_game(int(gog_meta["gogid"]))
+            if pack:
+                links_dict["store"] = pack[1]
         forum_link = gog_meta.get("forum_link")
         if forum_link:
             links_dict["forum"] = forum_link
@@ -1523,14 +1565,14 @@ class GogStore(StorePlugin):
         finally:
             cache.close()
 
-    def _find_game_by_title(self, normalized_title: str) -> Optional[Dict[str, Any]]:
+    def _find_game_by_title(self, normalized_title: str) -> dict[str, Any] | None:
         """Search GOG catalog by normalized title."""
         game = self._find_game_record_by_title(normalized_title)
         if not game:
             return None
         return self._record_metadata(game)
 
-    def _find_game_record_by_title(self, normalized_title: str) -> Optional[GogGame]:
+    def _find_game_record_by_title(self, normalized_title: str) -> GogGame | None:
         """Find a GogGame record by normalized title using lazy index."""
         if self._title_index is None:
             self._build_title_index()
@@ -1551,7 +1593,7 @@ class GogStore(StorePlugin):
         logger.debug(f"Built GOG title index: {len(self._title_index)} entries")
 
     def _fetch_missing_metadata(
-        self, game: GogGame, metadata: Dict[str, Any]
+        self, game: GogGame, metadata: dict[str, Any]
     ) -> None:
         """Fetch missing description/screenshots from GOG products API.
 
@@ -1619,10 +1661,10 @@ class GogStore(StorePlugin):
             logger.debug(f"Failed to fetch missing GOG metadata for {gogid}: {e}")
             try:
                 self._get_db().rollback()
-            except Exception:
-                pass
+            except Exception as rollback_error:
+                logger.debug("Rollback after the failure failed too: %s", rollback_error)
 
-    def get_screenshots_for_app(self, app_id: str) -> List[str]:
+    def get_screenshots_for_app(self, app_id: str) -> list[str]:
         """Get screenshot URLs for a single app
 
         Args:
@@ -1654,7 +1696,7 @@ class GogStore(StorePlugin):
         # Not in local cache — try GOG products API (public, no auth needed)
         return self.refresh_game_description(app_id) or ""
 
-    def refresh_game_description(self, app_id: str) -> Optional[str]:
+    def refresh_game_description(self, app_id: str) -> str | None:
         """Fetch game description from GOG products API.
 
         Uses the public GOG products endpoint (no authentication needed).
@@ -1698,11 +1740,11 @@ class GogStore(StorePlugin):
             logger.debug(f"Failed to fetch GOG description for {gogid}: {e}")
             try:
                 self._get_db().rollback()
-            except Exception:
-                pass
+            except Exception as rollback_error:
+                logger.debug("Rollback after the failure failed too: %s", rollback_error)
             return None
 
-    def on_sync_complete(self, progress_callback=None) -> Dict[str, Any]:
+    def on_sync_complete(self, progress_callback=None) -> dict[str, Any]:
         """Called after sync completes (synchronous hook)"""
         return {}
 
@@ -1710,7 +1752,7 @@ class GogStore(StorePlugin):
         self,
         progress_callback=None,
         cancel_check=None,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Async post-sync hook: enrich owned games via GOG products API.
 
         Enriches ALL unenriched owned games in one pass with full metadata
@@ -1774,7 +1816,7 @@ class GogStore(StorePlugin):
             "gog_enrich_errors": errors,
         }
 
-    def get_install_sync_data(self) -> Optional[Dict[str, Any]]:
+    def get_install_sync_data(self) -> dict[str, Any] | None:
         """Return installation status for GOG games.
 
         On Windows: queries GOG Galaxy's local database for all installed games.
@@ -1797,7 +1839,7 @@ class GogStore(StorePlugin):
             logger.warning(f"Failed to get GOG installed games: {e}")
             return None
 
-    def get_playtime_sync_data(self) -> Optional[Dict[str, Any]]:
+    def get_playtime_sync_data(self) -> dict[str, Any] | None:
         """Return playtime data from GOG Galaxy's local database.
 
         On Windows: reads GameTimes + LastPlayedDates from Galaxy 2.0 DB.
@@ -1820,7 +1862,7 @@ class GogStore(StorePlugin):
             logger.warning(f"Failed to get GOG playtime data: {e}")
             return None
 
-    def get_tag_sync_data(self) -> Optional[Dict[str, Any]]:
+    def get_tag_sync_data(self) -> dict[str, Any] | None:
         """Return GOG user tag and favorite mappings for game_service to apply.
 
         GOG's "FAVORITE" tag maps to luducat's native is_favorite flag.
@@ -1832,8 +1874,9 @@ class GogStore(StorePlugin):
         db = self._get_db()
 
         # Query all GOG games that have user_tags set
-        from .database import GogGame as GogGameModel
         from sqlalchemy import and_
+
+        from .database import GogGame as GogGameModel
 
         games_with_tags = db.session.query(GogGameModel).filter(
             and_(
@@ -1868,7 +1911,7 @@ class GogStore(StorePlugin):
             "mappings": mappings,
         }
 
-    def get_catalog_stats(self) -> Dict[str, int]:
+    def get_catalog_stats(self) -> dict[str, int]:
         """Get catalog statistics
 
         Returns:
@@ -1880,7 +1923,7 @@ class GogStore(StorePlugin):
             "total_count": db.get_game_count(include_dlc=True),
         }
 
-    def needs_gogdb_import(self) -> Tuple[bool, str]:
+    def needs_gogdb_import(self) -> tuple[bool, str]:
         """Check if GOGdb import is needed before sync
 
         Import is needed if:
@@ -1959,8 +2002,8 @@ class GogStore(StorePlugin):
 
     def import_from_gogdb(
         self,
-        progress_callback: Optional[Any] = None
-    ) -> Dict[str, Any]:
+        progress_callback: Any | None = None
+    ) -> dict[str, Any]:
         """Import games from GOGdb dump
 
         Downloads the latest GOGdb dump and imports new games.

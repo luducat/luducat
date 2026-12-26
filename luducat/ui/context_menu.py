@@ -50,7 +50,7 @@ class GameContextMenu(QMenu):
     show_details_requested = Signal(str)                   # game_id
     collection_toggled = Signal(int, str, bool)           # collection_id, game_id, add (True) or remove (False)
     cover_author_score_requested = Signal(str, str, int)  # game_id, author_name, score_delta
-    download_requested = Signal(str)                     # game_id
+    download_requested = Signal(str, str)                # game_id, store_name
 
     def build(
         self,
@@ -144,18 +144,7 @@ class GameContextMenu(QMenu):
         )
 
         # 14. Download
-        has_dl_handler = False
-        if stores:
-            from luducat.core.download_handlers import get_handler
-            for st in stores:
-                if get_handler(st):
-                    has_dl_handler = True
-                    break
-        if has_dl_handler:
-            dl_action = self.addAction(_("Download..."))
-            dl_action.triggered.connect(
-                lambda checked, gid=game_id: self.download_requested.emit(gid)
-            )
+        self._add_download_actions(game, game_id)
 
         self.addSeparator()
 
@@ -231,6 +220,26 @@ class GameContextMenu(QMenu):
                 action = play_menu.addAction(PluginManager.get_store_display_name(store))
                 action.triggered.connect(
                     lambda checked, gid=game_id, s=store: self.play_requested.emit(gid, s)
+                )
+
+    def _add_download_actions(self, game: dict[str, Any], game_id: str) -> None:
+        """Add Download... for one store, or a Download from... submenu for several."""
+        from luducat.core.download_handlers import downloadable_stores
+
+        dl_stores = [store for store, _app_id in downloadable_stores(game)]
+        if len(dl_stores) == 1:
+            action = self.addAction(_("Download..."))
+            action.triggered.connect(
+                lambda checked, gid=game_id, s=dl_stores[0]:
+                    self.download_requested.emit(gid, s)
+            )
+        elif dl_stores:
+            dl_menu = self.addMenu(_("Download from..."))
+            for store in dl_stores:
+                action = dl_menu.addAction(PluginManager.get_store_display_name(store))
+                action.triggered.connect(
+                    lambda checked, gid=game_id, s=store:
+                        self.download_requested.emit(gid, s)
                 )
 
     def _add_filter_submenu(self, game: dict[str, Any]) -> None:

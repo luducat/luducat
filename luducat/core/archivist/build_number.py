@@ -25,7 +25,6 @@ purpose: those are not interchangeable and must not be merged.
 """
 
 import re
-from typing import Optional
 
 # Digit-only parenthesized build id. The capture group makes findall
 # return the inner number; "(64bit)" fails the [0-9]+ requirement.
@@ -36,7 +35,7 @@ _PAREN_BUILD_RE = re.compile(r"\(([0-9]+)\)")
 _DOTTED4_RE = re.compile(r"\d+\.\d+\.\d+\.\d+")
 
 
-def extract_buildnum(name: Optional[str]) -> int:
+def extract_buildnum(name: str | None) -> int:
     """Integer build number for a GOG filename or version string.
 
     See the module docstring for the rules. Returns 0 for anything with

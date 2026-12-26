@@ -14,12 +14,12 @@ import logging
 import os
 import sys
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
 
-def get_galaxy_db_path() -> Optional[Path]:
+def get_galaxy_db_path() -> Path | None:
     """Get path to GOG Galaxy's local database (Windows only)."""
     if sys.platform != "win32":
         return None
@@ -32,7 +32,7 @@ def get_galaxy_db_path() -> Optional[Path]:
     return None
 
 
-def get_playtime_data() -> Optional[Dict[str, Dict[str, Any]]]:
+def get_playtime_data() -> dict[str, dict[str, Any]] | None:
     """Query GOG Galaxy database for playtime data (Windows only).
 
     Reads GameTimes (minutes) and LastPlayedDates (last played timestamp)
@@ -66,7 +66,7 @@ def get_playtime_data() -> Optional[Dict[str, Dict[str, Any]]]:
             WHERE releaseKey LIKE 'gog_%' AND minutesInGame > 0
         """)
 
-        result: Dict[str, Dict[str, Any]] = {}
+        result: dict[str, dict[str, Any]] = {}
         for row in cursor.fetchall():
             release_key = row[0]
             minutes = row[1]
@@ -99,7 +99,7 @@ def get_playtime_data() -> Optional[Dict[str, Dict[str, Any]]]:
         return None
 
 
-def get_installed_games_batch() -> Optional[Dict[str, Dict[str, Any]]]:
+def get_installed_games_batch() -> dict[str, dict[str, Any]] | None:
     """Query GOG Galaxy database for all installed GOG games (Windows only).
 
     Single SQL query against Galaxy DB, returning all installed GOG games

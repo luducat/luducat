@@ -1,0 +1,7 @@
+# luducat content filter: genres that are fine at relaxed, not at strict
+#
+# Unlike the violence lists, these rules also hold for role-playing games.
+#
+# One rule per line: field:value:score
+
+genre:hack and slash/beat 'em up:+60

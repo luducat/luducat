@@ -1,0 +1,6 @@
+# luducat content filter: series that are hidden at relaxed and at strict
+#
+# One rule per line: field:value:score
+
+title:diana's quest:+80
+title:sex chess:+80

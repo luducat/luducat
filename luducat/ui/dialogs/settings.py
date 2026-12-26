@@ -72,6 +72,7 @@ from ...core.constants import (
 from ...core.path_safety import contained_path
 from ...core.plugin_manager import PluginManager
 from ...utils.icons import load_tinted_icon
+from ..sync_widget import StripedProgressBar
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +96,7 @@ class BackupProgressDialog(QDialog):
         self.setMinimumWidth(520)
 
     def _setup_ui(self) -> None:
-        from PySide6.QtWidgets import QProgressBar, QSizePolicy
+        from PySide6.QtWidgets import QSizePolicy
 
         layout = QVBoxLayout(self)
         layout.setSpacing(10)
@@ -108,7 +109,7 @@ class BackupProgressDialog(QDialog):
         layout.addWidget(self.item_label)
 
         # Progress bar
-        self.progress_bar = QProgressBar()
+        self.progress_bar = StripedProgressBar()
         self.progress_bar.setRange(0, self._total)
         self.progress_bar.setValue(0)
         self.progress_bar.setTextVisible(True)

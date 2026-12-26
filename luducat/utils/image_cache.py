@@ -9,20 +9,18 @@ Implements LRU eviction with byte-based memory budgets.
 """
 
 import hashlib
-import os
 import logging
+import os
 import threading
 import time
 from collections import OrderedDict
 from pathlib import Path
-from typing import Dict, Optional, Set, Tuple
 from urllib.parse import urlparse
 
 import requests
-from requests.adapters import HTTPAdapter
-from PySide6.QtCore import QObject, QThread, Signal, QMutex, QMutexLocker, QUrl, QTimer
+from PySide6.QtCore import QMutex, QMutexLocker, QObject, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QPainter, QPainterPath, QPixmap
-from PySide6.QtCore import Qt
+from requests.adapters import HTTPAdapter
 
 from ..core.config import get_cache_dir
 from ..core.constants import USER_AGENT
@@ -36,17 +34,17 @@ _disk_write_warn_logged = False
 
 # 404 negative cache — URLs that returned HTTP 404 are remembered to avoid
 # retrying the same broken URL thousands of times (GOG CDN 404 spam).
-_not_found_urls: Set[str] = set()
+_not_found_urls: set[str] = set()
 _not_found_lock = threading.Lock()
 
 # Per-domain rate limiting — prevents hammering CDNs (especially GOG Varnish).
 # Maps domain → minimum seconds between requests.
-_DOMAIN_RATE_LIMITS: Dict[str, float] = {
+_DOMAIN_RATE_LIMITS: dict[str, float] = {
     "gog-statics.com": 0.5,       # 10 req/s max to GOG CDN
     "gog.com": 0.5,
     "steamgriddb.com": 0.4,      # ~3 req/s — SGDB CDN times out under higher rates
 }
-_domain_last_request: Dict[str, float] = {}
+_domain_last_request: dict[str, float] = {}
 _domain_rate_lock = threading.Lock()
 
 
@@ -77,7 +75,7 @@ def _set_disk_write_disabled(error: OSError) -> None:
             try:
                 cb(reason)
             except Exception:
-                pass
+                logger.debug("Disk-write-disabled callback failed", exc_info=True)
 
 
 def register_disk_write_callback(callback) -> None:
@@ -91,6 +89,17 @@ def register_disk_write_callback(callback) -> None:
 # Longest a download worker waits for a shared-budget slot before giving up for now;
 # the cache runs only MAX_CONCURRENT workers, which other domains need too.
 _MAX_SHARED_BUDGET_WAIT = 2.0
+
+# A refused or failed download is remembered: views repaint on every loaded image and 60 times
+# a second during fades, and each repaint asked again (2825 refused attempts a minute, 2026-12-19).
+_DEFER_BASE_SECONDS = 5.0
+_DEFER_MAX_SECONDS = 300.0
+_FAILURE_BASE_SECONDS = 30.0
+_FAILURE_MAX_SECONDS = 1800.0
+
+
+def _backoff(base: float, cap: float, attempt: int) -> float:
+    return min(base * 2 ** (attempt - 1), cap)
 
 
 def _shared_budget_manager(url: str):
@@ -207,7 +216,7 @@ def _pixmap_bytes(pixmap: QPixmap) -> int:
 
 
 # Module-level HTTP session for connection pooling (reuses TCP/SSL connections)
-_http_session: Optional[requests.Session] = None
+_http_session: requests.Session | None = None
 
 
 def _get_session() -> requests.Session:
@@ -227,7 +236,7 @@ def _get_session() -> requests.Session:
             logger.info("Image cache using NetworkManager session")
             return _http_session
         except Exception:
-            pass  # NetworkManager not available — create standalone
+            logger.debug("NetworkManager image session not available, using a standalone one", exc_info=True)
 
         _http_session = requests.Session()
 
@@ -285,13 +294,14 @@ class ImageLoaderWorker(QThread):
     image_loaded = Signal(str, QPixmap)  # url, pixmap
     image_failed = Signal(str, str)  # url, error message
     image_not_found = Signal(str, str)  # url, error message (HTTP 404 only)
+    image_deferred = Signal(str)  # url: the site's request budget is spent, try again later
 
     def __init__(
         self,
         url: str,
         cache_path: Path,
-        max_size: Optional[Tuple[int, int]] = None,
-        parent: Optional[QObject] = None,
+        max_size: tuple[int, int] | None = None,
+        parent: QObject | None = None,
     ):
         super().__init__(parent)
         self._url = url
@@ -324,7 +334,7 @@ class ImageLoaderWorker(QThread):
 
             # Per-domain rate limiting (GOG Varnish etc., PCGamingWiki shared with plugins)
             if not _acquire_request_slot(self._url):
-                self.image_failed.emit(self._url, "Request budget for this site spent, retry later")
+                self.image_deferred.emit(self._url)
                 return
 
             # Build request headers (domain-specific for sites that block hotlinking)
@@ -347,7 +357,7 @@ class ImageLoaderWorker(QThread):
                     parsed.hostname or "", len(content)
                 )
             except Exception:
-                pass  # NetworkManager not available
+                logger.debug("Image download not recorded in network stats", exc_info=True)
 
             # Save to cache (circuit breaker: skip if disk writes are disabled)
             disk_written = False
@@ -378,8 +388,9 @@ class ImageLoaderWorker(QThread):
                 else:
                     # Can't convert AVIF without disk — try in-memory
                     try:
-                        from PIL import Image
                         from io import BytesIO
+
+                        from PIL import Image
                         with Image.open(BytesIO(content)) as img:
                             buf = BytesIO()
                             img.save(buf, 'PNG')
@@ -456,9 +467,9 @@ class ImageCache(QObject):
         cache_subdir: str = "images",
         max_memory_items: int = 500,
         max_memory_bytes: int = 0,
-        max_size: Optional[Tuple[int, int]] = None,
+        max_size: tuple[int, int] | None = None,
         corner_radius: int = 0,
-        parent: Optional[QObject] = None
+        parent: QObject | None = None
     ):
         """Initialize image cache
 
@@ -496,9 +507,13 @@ class ImageCache(QObject):
         self._corner_radius = corner_radius
 
         # Track pending downloads to avoid duplicates
-        self._pending: Set[str] = set()
+        self._pending: set[str] = set()
         self._active_workers: list = []
         self._request_queue: list = []  # Queue for pending requests when at capacity
+
+        # Download attempts per URL since its last success, and until when a failed one rests
+        self._attempts: dict[str, int] = {}
+        self._blocked_until: dict[str, float] = {}
 
         # Thread safety
         self._mutex = QMutex()
@@ -697,7 +712,7 @@ class ImageCache(QObject):
             )
         return pixmap
 
-    def get_image(self, url_or_path: str) -> Optional[QPixmap]:
+    def get_image(self, url_or_path: str) -> QPixmap | None:
         """Get image from cache, or start async loading
 
         Args:
@@ -749,6 +764,9 @@ class ImageCache(QObject):
                 if url_or_path in _not_found_urls:
                     return None
 
+            if self._blocked_until.get(url_or_path, 0.0) > time.monotonic():
+                return None
+
             # Start async download if not already pending
             if url_or_path not in self._pending:
                 self._pending.add(url_or_path)
@@ -756,7 +774,7 @@ class ImageCache(QObject):
 
         return None
 
-    def _load_local_file(self, path: str) -> Optional[QPixmap]:
+    def _load_local_file(self, path: str) -> QPixmap | None:
         """Load image from local file path"""
         if path.startswith("file://"):
             # Use QUrl for cross-platform file:// parsing
@@ -791,7 +809,7 @@ class ImageCache(QObject):
 
         return None
 
-    def get_cached_image(self, url: str) -> Optional[QPixmap]:
+    def get_cached_image(self, url: str) -> QPixmap | None:
         """Get image only if already in MEMORY cache (no disk or async loading).
 
         Use this when you need a non-blocking check for already-loaded images.
@@ -912,7 +930,7 @@ class ImageCache(QObject):
                 "queued_requests": len(self._request_queue),
             }
 
-    def get_disk_path(self, url: str) -> Optional[Path]:
+    def get_disk_path(self, url: str) -> Path | None:
         """Get the disk cache path for a URL if the file exists.
 
         Returns the path without loading into memory. Useful for
@@ -934,7 +952,7 @@ class ImageCache(QObject):
                 return png_path
         return None
 
-    def download_to_disk(self, url: str) -> Tuple[str, Optional[str]]:
+    def download_to_disk(self, url: str) -> tuple[str, str | None]:
         """Download a single image to disk cache if not already cached.
 
         Encapsulates rate limiting, session management, CDN headers,
@@ -972,7 +990,7 @@ class ImageCache(QObject):
                     parsed.hostname or "", len(content)
                 )
             except Exception:
-                pass
+                logger.debug("Image download not recorded in network stats", exc_info=True)
 
             # Disk write circuit breaker
             if _disk_write_disabled:
@@ -1059,8 +1077,9 @@ class ImageCache(QObject):
         # Create worker WITHOUT parent to prevent destruction while running
         worker = ImageLoaderWorker(url, cache_path, max_size=self._max_size, parent=None)
         worker.image_loaded.connect(self._on_image_loaded)
-        worker.image_failed.connect(self._on_image_failed)
+        worker.image_failed.connect(self._on_download_failed)
         worker.image_not_found.connect(self._on_image_not_found)
+        worker.image_deferred.connect(self._on_image_deferred)
         worker.finished.connect(lambda: self._cleanup_worker(worker))
 
         self._active_workers.append(worker)
@@ -1104,6 +1123,8 @@ class ImageCache(QObject):
         with QMutexLocker(self._mutex):
             self._cache_put(url, pixmap)
             self._pending.discard(url)
+            self._attempts.pop(url, None)
+            self._blocked_until.pop(url, None)
 
         # Emit signal for UI update
         self.image_loaded.emit(url, pixmap)
@@ -1116,6 +1137,32 @@ class ImageCache(QObject):
             self._pending.discard(url)
 
         self.image_failed.emit(url, error)
+
+    def _on_download_failed(self, url: str, error: str) -> None:
+        """A failed download rests for a growing time; repaints in between do not ask again."""
+        with QMutexLocker(self._mutex):
+            attempt = self._attempts.get(url, 0) + 1
+            self._attempts[url] = attempt
+            rest = _backoff(_FAILURE_BASE_SECONDS, _FAILURE_MAX_SECONDS, attempt)
+            self._blocked_until[url] = time.monotonic() + rest
+            self._pending.discard(url)
+        logger.debug("Failed to load image %s: %s (attempt %d, next in %.0f s)", url, error, attempt, rest)
+        self.image_failed.emit(url, error)
+
+    def _on_image_deferred(self, url: str) -> None:
+        """The site's budget is spent: the URL stays pending and the cache asks again itself."""
+        with QMutexLocker(self._mutex):
+            attempt = self._attempts.get(url, 0) + 1
+            self._attempts[url] = attempt
+        delay = _backoff(_DEFER_BASE_SECONDS, _DEFER_MAX_SECONDS, attempt)
+        logger.debug("Image deferred, request budget spent: %s (retry in %.0f s)", url, delay)
+        QTimer.singleShot(int(delay * 1000), self, lambda: self._retry_deferred(url))
+
+    def _retry_deferred(self, url: str) -> None:
+        with QMutexLocker(self._mutex):
+            if url not in self._pending or url in self._pixmap_cache:
+                return
+        self._start_download(url, self._get_cache_path(url))
 
     def _on_image_not_found(self, url: str, error: str) -> None:
         """Handle HTTP 404 — image URL no longer exists on server"""
@@ -1155,8 +1202,8 @@ class ImageCache(QObject):
 
 
 # Global image cache instances
-_cover_cache: Optional[ImageCache] = None
-_screenshot_cache: Optional[ImageCache] = None
+_cover_cache: ImageCache | None = None
+_screenshot_cache: ImageCache | None = None
 
 
 def get_cover_cache() -> ImageCache:
@@ -1195,7 +1242,7 @@ def get_screenshot_cache() -> ImageCache:
     return _screenshot_cache
 
 
-_hero_cache: Optional[ImageCache] = None
+_hero_cache: ImageCache | None = None
 
 
 def get_hero_cache() -> ImageCache:
@@ -1243,7 +1290,7 @@ def compute_auto_budgets(
     screenshot_density: int,
     viewport_w: int,
     viewport_h: int,
-) -> Tuple[int, int]:
+) -> tuple[int, int]:
     """Compute optimal and minimum RAM cache budgets in MB.
 
     Returns a combined total for covers + screenshots + fixed hero/description.

@@ -1,0 +1,13 @@
+# luducat content filter: hidden from the moderate level on
+#
+# A game named here is shown at the relaxed level and hidden at moderate
+# and strict, whatever else is known about it.
+#
+# One rule per line: field:value:score
+# The score is a whole number from -99 to +99. A mark of 60 or more hides
+# the game from moderate on; +80 stays over that even with a harmless
+# publisher.
+
+title:leather goddesses of phobos:+80
+title:leisure suit larry:+80
+title:sakura:+80

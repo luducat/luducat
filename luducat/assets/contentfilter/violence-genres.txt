@@ -1,0 +1,25 @@
+# luducat content filter: violence as the point of the game
+#
+# Read for the violence score. The strict level hides a game whose
+# violence score reaches the threshold; the relaxed level ignores it.
+# Named franchises are in strict-franchises.txt.
+#
+# One rule per line: field:value:score
+# The score is a whole number from -99 to +99. Plus raises, minus lowers.
+
+# Role-playing games are exempt from this score.
+genre:rpg:-99
+genre:jrpg:-99
+genre:role-playing:-99
+genre:role-playing (rpg):-99
+
+# Genres and themes
+genre:fighting:+60
+genre:shooter:+60
+theme:horror:+60
+
+# Words in a title. Weaker than a franchise: a harmless publisher can
+# lift such a game out again.
+title:undead:+60
+title:zombie:+60
+title:zombies:+60

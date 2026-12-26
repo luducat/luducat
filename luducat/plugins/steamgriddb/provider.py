@@ -11,11 +11,11 @@ Auth: API key (free from steamgriddb.com profile).
 """
 
 import logging
+from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any
 
-from luducat.plugins.sdk.datetime import utc_from_timestamp, utc_now
 from luducat.plugins.base import (
     AbstractMetadataProvider,
     EnrichmentData,
@@ -23,6 +23,7 @@ from luducat.plugins.base import (
     Lookup,
     MetadataSearchResult,
 )
+from luducat.plugins.sdk.datetime import utc_from_timestamp, utc_now
 
 from .api import (
     ProgressCallback,
@@ -41,7 +42,7 @@ NSFW_FILTER_MAP = {"Exclude": "false", "Include": "any", "Only NSFW": "true"}
 HUMOR_FILTER_MAP = {"Exclude": "false", "Include": "any", "Only Humor": "true"}
 
 
-def _style_to_api(choice: str) -> Optional[str]:
+def _style_to_api(choice: str) -> str | None:
     """Map a style choice label to API value (or None for 'Any')"""
     if not choice or choice == "Any":
         return None
@@ -63,9 +64,9 @@ class SgdbProvider(AbstractMetadataProvider):
 
     def __init__(self, config_dir: Path, cache_dir: Path, data_dir: Path):
         super().__init__(config_dir, cache_dir, data_dir)
-        self._api: Optional[SgdbApi] = None
-        self._db: Optional[SgdbDatabase] = None
-        self._auth_validated: Optional[bool] = None  # Cache auth validation result
+        self._api: SgdbApi | None = None
+        self._db: SgdbDatabase | None = None
+        self._auth_validated: bool | None = None
 
     # =========================================================================
     # PROPERTIES
@@ -89,7 +90,7 @@ class SgdbProvider(AbstractMetadataProvider):
 
     def fetch_user_stats(
         self, steam64: str, timeout: int = 5,
-    ) -> Optional[Dict[str, int]]:
+    ) -> dict[str, int] | None:
         """Fetch author upload stats from SteamGridDB.
 
         Core calls this instead of importing api.py directly.
@@ -119,7 +120,7 @@ class SgdbProvider(AbstractMetadataProvider):
             self._db = SgdbDatabase(self.get_database_path())
         return self._db
 
-    def set_settings(self, settings: Dict[str, Any]) -> None:
+    def set_settings(self, settings: dict[str, Any]) -> None:
         """Override to invalidate cached API when settings change"""
         super().set_settings(settings)
         if self._api:
@@ -180,7 +181,7 @@ class SgdbProvider(AbstractMetadataProvider):
 
     async def lookup_by_store_id(
         self, store_name: str, store_id: str
-    ) -> Optional[str]:
+    ) -> str | None:
         """Look up SteamGridDB game ID using store ID
 
         SteamGridDB has native platform endpoints:
@@ -198,9 +199,9 @@ class SgdbProvider(AbstractMetadataProvider):
         self,
         store_name: str,
         store_app_id: str,
-        normalized_title: Optional[str] = None,
+        normalized_title: str | None = None,
         status_callback: ProgressCallback = None,
-    ) -> Optional[int]:
+    ) -> int | None:
         """Internal lookup with caching
 
         Algorithm:
@@ -274,7 +275,7 @@ class SgdbProvider(AbstractMetadataProvider):
     # ASSET ATTRIBUTION (AbstractMetadataProvider interface)
     # =========================================================================
 
-    def get_asset_attribution(self, asset_url: str) -> Optional[Dict[str, Any]]:
+    def get_asset_attribution(self, asset_url: str) -> dict[str, Any] | None:
         """Get attribution info for a SteamGridDB asset by URL.
 
         Looks up the author name and steam_id from the local asset database.
@@ -312,7 +313,7 @@ class SgdbProvider(AbstractMetadataProvider):
                     "hits": 0,
                 }
 
-            self._settings["author_scores"] = author_data
+            self.set_setting("author_scores", author_data)
             return True
         except Exception:
             logger.error("Failed to adjust author score", exc_info=True)
@@ -488,7 +489,7 @@ class SgdbProvider(AbstractMetadataProvider):
 
         return 0
 
-    def _get_best_hero_url(self, sgdb_game_id: int) -> Optional[str]:
+    def _get_best_hero_url(self, sgdb_game_id: int) -> str | None:
         """Get best hero URL from cache, respecting user preferences"""
         db = self._get_db()
         style_api = _style_to_api(self.get_setting("hero_style", "Alternate"))
@@ -501,7 +502,7 @@ class SgdbProvider(AbstractMetadataProvider):
         allow_humor = humor_setting != "Exclude"
 
         author_scores = self._get_author_scores()
-        blocked_hits: Dict[str, int] = {}
+        blocked_hits: dict[str, int] = {}
         asset = db.get_best_asset(
             sgdb_game_id,
             "hero",
@@ -590,7 +591,7 @@ class SgdbProvider(AbstractMetadataProvider):
 
         return 0
 
-    def _get_best_grid_url(self, sgdb_game_id: int) -> Optional[str]:
+    def _get_best_grid_url(self, sgdb_game_id: int) -> str | None:
         """Get best grid (cover) URL from cache, respecting user preferences"""
         db = self._get_db()
         style_api = _style_to_api(self.get_setting("grid_style", "Alternate"))
@@ -603,7 +604,7 @@ class SgdbProvider(AbstractMetadataProvider):
         allow_humor = humor_setting != "Exclude"
 
         author_scores = self._get_author_scores()
-        blocked_hits: Dict[str, int] = {}
+        blocked_hits: dict[str, int] = {}
         asset = db.get_best_asset(
             sgdb_game_id,
             "grid",
@@ -645,7 +646,7 @@ class SgdbProvider(AbstractMetadataProvider):
 
     def reselect_cached_assets(
         self, store_name: str, store_app_id: str
-    ) -> Optional[Dict[str, Any]]:
+    ) -> dict[str, Any] | None:
         """Re-evaluate cached SGDB assets with current author scores.
 
         Purely local — queries the SGDB DB only, zero API calls.
@@ -675,8 +676,8 @@ class SgdbProvider(AbstractMetadataProvider):
     # =========================================================================
 
     async def search_game(
-        self, title: str, year: Optional[int] = None
-    ) -> List[MetadataSearchResult]:
+        self, title: str, year: int | None = None
+    ) -> list[MetadataSearchResult]:
         """Search for games by title
 
         Uses the SteamGridDB autocomplete search endpoint.
@@ -722,7 +723,7 @@ class SgdbProvider(AbstractMetadataProvider):
 
     async def get_enrichment(
         self, provider_id: str
-    ) -> Optional[EnrichmentData]:
+    ) -> EnrichmentData | None:
         """Get enrichment data for a game — hero banner and cover URLs"""
         try:
             sgdb_id = int(provider_id)
@@ -758,11 +759,11 @@ class SgdbProvider(AbstractMetadataProvider):
 
     async def enrich_games(
         self,
-        games: List[Game],
-        status_callback: Optional[Callable[[str, int, int], None]] = None,
-        cancel_check: Optional[Callable[[], bool]] = None,
-        cross_store_ids: Optional[Dict[str, str]] = None,
-    ) -> Dict[str, EnrichmentData]:
+        games: list[Game],
+        status_callback: Callable[[str, int, int], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+        cross_store_ids: dict[str, str] | None = None,
+    ) -> dict[str, EnrichmentData]:
         """Batch enrichment during store sync
 
         Three-phase process:
@@ -797,11 +798,11 @@ class SgdbProvider(AbstractMetadataProvider):
 
         # Helper to build results from current game_to_sgdb mapping
         def build_results_for_matched(
-            game_list: List[Game],
-            sgdb_mapping: Dict[str, int],
-        ) -> Dict[str, EnrichmentData]:
+            game_list: list[Game],
+            sgdb_mapping: dict[str, int],
+        ) -> dict[str, EnrichmentData]:
             """Build EnrichmentData for games that have been matched and cached."""
-            partial_results: Dict[str, EnrichmentData] = {}
+            partial_results: dict[str, EnrichmentData] = {}
             for g in game_list:
                 sgdb_id = sgdb_mapping.get(g.store_app_id)
                 if sgdb_id:
@@ -817,8 +818,8 @@ class SgdbProvider(AbstractMetadataProvider):
             return partial_results
 
         # Phase 1: Platform lookups (grouped by store)
-        game_to_sgdb: Dict[str, int] = {}  # store_app_id → sgdb_game_id
-        unmatched: List[Game] = []
+        game_to_sgdb: dict[str, int] = {}
+        unmatched: list[Game] = []
         try:
             return self._do_enrich_games(
                 games, api, db, total, game_to_sgdb, unmatched,
@@ -1048,7 +1049,7 @@ class SgdbProvider(AbstractMetadataProvider):
         store_name: str,
         store_id: str,
         normalized_title: str = "",
-    ) -> Dict[str, Any] | Lookup | None:
+    ) -> dict[str, Any] | Lookup | None:
         """Resolve a game against SteamGridDB on demand.
 
         Returns hero and cover URLs. A game that is matched in SGDB
@@ -1103,8 +1104,8 @@ class SgdbProvider(AbstractMetadataProvider):
             return Lookup.unavailable(f"error: {type(e).__name__}")
 
     def get_cache_metadata_bulk(
-        self, store_app_ids: Dict[str, List[str]]
-    ) -> Dict[str, Dict[str, Dict[str, Any]]]:
+        self, store_app_ids: dict[str, list[str]]
+    ) -> dict[str, dict[str, dict[str, Any]]]:
         """Bulk local-DB query for covers + heroes. No API calls.
 
         Uses raw SQL to avoid ORM overhead on potentially 100k+ asset rows.
@@ -1120,7 +1121,7 @@ class SgdbProvider(AbstractMetadataProvider):
         """
         from sqlalchemy import text as sa_text
 
-        result: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        result: dict[str, dict[str, dict[str, Any]]] = {}
         db = self._get_db()
 
         try:
@@ -1154,7 +1155,7 @@ class SgdbProvider(AbstractMetadataProvider):
 
                 # Filter to owned games in Python (IN clause with 13k+ IDs
                 # is slower than full scan + set lookup)
-                sgdb_to_stores: Dict[int, List[tuple]] = {}
+                sgdb_to_stores: dict[int, list[tuple]] = {}
                 for store_name, app_id, sgdb_id in match_rows:
                     if store_name not in store_app_sets:
                         continue
@@ -1183,15 +1184,15 @@ class SgdbProvider(AbstractMetadataProvider):
                 ), {"ids": ids_json}).fetchall()
 
                 # Group by (game_id, asset_type) as lightweight tuples
-                grouped: Dict[tuple, list] = {}
+                grouped: dict[tuple, list] = {}
                 for row in asset_rows:
                     key = (row[0], row[1])  # game_id, asset_type
                     grouped.setdefault(key, []).append(row)
 
                 def _pick_best_raw(
                     candidates: list,
-                    style_pref: Optional[str],
-                ) -> Optional[str]:
+                    style_pref: str | None,
+                ) -> str | None:
                     """Filter and pick best-scoring asset URL from raw rows.
 
                     Row format: (game_id, asset_type, url, score, style,
@@ -1245,7 +1246,7 @@ class SgdbProvider(AbstractMetadataProvider):
                     if not hero_url and not cover_url:
                         continue
 
-                    meta: Dict[str, Any] = {}
+                    meta: dict[str, Any] = {}
                     if hero_url:
                         meta["hero"] = hero_url
                     if cover_url:
@@ -1271,15 +1272,15 @@ class SgdbProvider(AbstractMetadataProvider):
     # SYNC OPERATIONS
     # =========================================================================
 
-    def get_sync_stats(self) -> Dict[str, int]:
+    def get_sync_stats(self) -> dict[str, int]:
         """Get match statistics for sync dialog"""
         db = self._get_db()
         return db.get_match_count()
 
     def sync_failed_matches(
         self,
-        progress_callback: Optional[Callable[[str, int, int, int], None]] = None,
-    ) -> Dict[str, int]:
+        progress_callback: Callable[[str, int, int, int], None] | None = None,
+    ) -> dict[str, int]:
         """Retry all failed store matches
 
         Re-queries entries with match_method='no_match' that have

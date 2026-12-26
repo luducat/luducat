@@ -26,12 +26,8 @@ Usage:
 from __future__ import annotations
 
 import logging
-from typing import Optional
 
-from luducat.core.download_handlers.base import (
-    AbstractDownloadHandler,
-    AuthStatus,
-)
+from luducat.core.download_handlers.base import AbstractDownloadHandler
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +64,7 @@ def unregister(store_name: str) -> None:
         logger.debug("Unregistered download handler: %s", store_name)
 
 
-def find_handler(url: str) -> Optional[AbstractDownloadHandler]:
+def find_handler(url: str) -> AbstractDownloadHandler | None:
     """Find the handler that accepts the given URL.
 
     Checks each registered handler's can_handle() method. Returns the
@@ -80,7 +76,7 @@ def find_handler(url: str) -> Optional[AbstractDownloadHandler]:
     return None
 
 
-def get_handler(store_name: str) -> Optional[AbstractDownloadHandler]:
+def get_handler(store_name: str) -> AbstractDownloadHandler | None:
     """Look up a handler by store name.
 
     Args:
@@ -90,6 +86,16 @@ def get_handler(store_name: str) -> Optional[AbstractDownloadHandler]:
         The handler instance, or None if not registered.
     """
     return _handlers.get(store_name)
+
+
+def downloadable_stores(game: dict) -> list[tuple[str, str]]:
+    """The (store, app id) pairs a game can be downloaded from, in its store order."""
+    app_ids = game.get("store_app_ids") or {}
+    return [
+        (store, app_ids[store])
+        for store in game.get("stores") or []
+        if store in _handlers and app_ids.get(store)
+    ]
 
 
 def get_all_handlers() -> list[AbstractDownloadHandler]:

@@ -1,7 +1,7 @@
 {
   "name": "steamgriddb",
   "display_name": "SteamGridDB",
-  "version": "1.7.8",
+  "version": "1.7.9",
   "author": "luducat",
   "description": "SteamGridDB metadata provider - community-sourced hero banners, covers, and logos",
   "min_luducat_version": "0.2.9.24",

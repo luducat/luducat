@@ -22,12 +22,13 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPlainTextEdit,
-    QProgressBar,
     QPushButton,
     QVBoxLayout,
 )
 
 from luducat.ui.dialogs.download_audit_review import _format_size
+
+from ..sync_widget import StripedProgressBar
 
 logger = logging.getLogger(__name__)
 
@@ -92,9 +93,8 @@ class ArchiveAdoptionDialog(QDialog):
         self._network_check.setChecked(False)
         layout.addWidget(self._network_check)
 
-        # Determinate 0/1 keeps the bar empty but its text visible --
-        # Qt hides the format string entirely in indeterminate mode.
-        self._progress = QProgressBar()
+        # Determinate 0/1 keeps the bar empty while the scan prepares
+        self._progress = StripedProgressBar()
         self._progress.setRange(0, 1)
         self._progress.setValue(0)
         self._progress.setTextVisible(True)

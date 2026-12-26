@@ -9,15 +9,13 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import random
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Optional
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import parse_qs, urlparse
 
 import requests as _requests_module
 
@@ -44,15 +42,15 @@ class DownloadResult:
     reason: str                                  # empty on success
     http_status: int = 0
     size: int = 0
-    dest_path: Optional[Path] = None
+    dest_path: Path | None = None
     checksum_sha256: str = ""                    # always computed
     checksum_store: str = ""                     # prefixed, e.g. "md5:abc..."
-    remote_mtime: Optional[float] = None         # epoch seconds from Last-Modified
+    remote_mtime: float | None = None         # epoch seconds from Last-Modified
     content_type: str = ""
-    chunk_state: Optional[dict] = None           # per-chunk progress for resume
+    chunk_state: dict | None = None           # per-chunk progress for resume
 
 
-def remote_mtime(response) -> Optional[float]:
+def remote_mtime(response) -> float | None:
     """Extract modification time from HTTP Last-Modified header.
 
     Returns epoch timestamp or None if header is missing/malformed.
@@ -61,20 +59,20 @@ def remote_mtime(response) -> Optional[float]:
     if lm:
         try:
             return parsedate_to_datetime(lm).timestamp()
-        except Exception:
-            pass
+        except (TypeError, ValueError):
+            logger.debug("Unusable Last-Modified header: %r", lm)
     return None
 
 
 def stream_download(
     url: str,
     tmp_path: Path,
-    session: Optional[_requests_module.Session],
+    session: _requests_module.Session | None,
     resume_offset: int,
     total_size: int,
     progress_callback,
-    cancel_event: Optional[threading.Event],
-    extra_headers: Optional[dict],
+    cancel_event: threading.Event | None,
+    extra_headers: dict | None,
     timeout: float,
 ) -> None:
     """Single-connection download with Range resume.
@@ -96,7 +94,7 @@ def stream_download(
         return  # already complete
 
     if r.status_code not in (200, 206):
-        raise IOError(f"HTTP {r.status_code}")
+        raise OSError(f"HTTP {r.status_code}")
 
     if total_size == 0:
         cl = int(r.headers.get("Content-Length", 0) or 0)
@@ -125,12 +123,12 @@ def _fetch_range(
     progress_callback,
     written_ref: list,
     lock: threading.Lock,
-    cancel_event: Optional[threading.Event],
-    extra_headers: Optional[dict],
+    cancel_event: threading.Event | None,
+    extra_headers: dict | None,
     timeout: float,
     chunk_index: int = 0,
     resume_offset: int = 0,
-    per_chunk_written: Optional[list] = None,
+    per_chunk_written: list | None = None,
 ) -> None:
     """Download one byte range and write it at the correct offset."""
     if cancel_event and cancel_event.is_set():
@@ -149,7 +147,7 @@ def _fetch_range(
         return
 
     if r.status_code != 206:
-        raise IOError(f"Chunk {start}-{end}: expected 206, got {r.status_code}")
+        raise OSError(f"Chunk {start}-{end}: expected 206, got {r.status_code}")
 
     with open(tmp_path, "r+b") as fh:
         fh.seek(actual_start)
@@ -176,15 +174,15 @@ def _fetch_range(
 def chunked_download(
     url: str,
     tmp_path: Path,
-    session: Optional[_requests_module.Session],
+    session: _requests_module.Session | None,
     total_size: int,
     num_connections: int,
     progress_callback,
-    cancel_event: Optional[threading.Event],
-    extra_headers: Optional[dict],
+    cancel_event: threading.Event | None,
+    extra_headers: dict | None,
     timeout: float,
-    chunk_state: Optional[dict] = None,
-) -> tuple[int, Optional[dict]]:
+    chunk_state: dict | None = None,
+) -> tuple[int, dict | None]:
     """Parallel range download: pre-allocate file, fill N ranges concurrently.
 
     Returns (actual_bytes_written, final_chunk_state).
@@ -273,7 +271,7 @@ def chunked_download(
 
 def _compute_checksums(
     file_path: Path,
-    expected_checksum: Optional[str],
+    expected_checksum: str | None,
 ) -> tuple[str, str]:
     """Compute SHA-256 (always) and optionally verify a store-provided checksum.
 
@@ -314,7 +312,7 @@ def _compute_checksums(
         _, expected_hex = expected_checksum.split(":", 1)
         store_result = f"{store_prefix}:{computed}"
         if computed.lower() != expected_hex.lower():
-            raise IOError(
+            raise OSError(
                 f"Checksum mismatch: expected {expected_checksum}, "
                 f"got {store_prefix}:{computed}"
             )
@@ -325,23 +323,25 @@ def _compute_checksums(
 def download_file(
     url: str,
     dest_path: Path,
-    session: Optional[_requests_module.Session] = None,
+    session: _requests_module.Session | None = None,
     *,
-    cancel_event: Optional[threading.Event] = None,
+    cancel_event: threading.Event | None = None,
     progress_callback=None,
     num_connections: int = 1,
     chunk_threshold: int = 50 * 1024 * 1024,
     retries: int = 10,
-    extra_headers: Optional[dict] = None,
+    extra_headers: dict | None = None,
     timeout: float = 60,
-    expected_checksum: Optional[str] = None,
-    listing_mtime: Optional[float] = None,
-    chunk_state: Optional[dict] = None,
+    expected_checksum: str | None = None,
+    listing_mtime: float | None = None,
+    chunk_state: dict | None = None,
+    phase_callback=None,
 ) -> DownloadResult:
     """Download a single URL. Returns DownloadResult.
 
     Signed URLs (S3/Spaces) skip the HEAD probe and fall back to
-    Content-Length from the streaming GET response.
+    Content-Length from the streaming GET response. phase_callback gets
+    "verifying" during the checksum pass.
     """
     if session is None:
         session = _requests_module.Session()
@@ -418,7 +418,7 @@ def download_file(
                         chunk_state=chunk_state,
                     )
                 if total > 0 and actual != total:
-                    raise IOError(f"size mismatch: expected {total}, written {actual}")
+                    raise OSError(f"size mismatch: expected {total}, written {actual}")
                 got = actual
                 chunk_state = None
             else:
@@ -429,9 +429,11 @@ def download_file(
                 )
                 got = tmp.stat().st_size
                 if total > 0 and got != total:
-                    raise IOError(f"size mismatch: expected {total}, got {got}")
+                    raise OSError(f"size mismatch: expected {total}, got {got}")
 
             # Dual checksum (sequential read pass)
+            if phase_callback:
+                phase_callback("verifying")
             sha256_hex, store_checksum = _compute_checksums(tmp, expected_checksum)
 
             # Determine timestamp
@@ -449,7 +451,7 @@ def download_file(
                 content_type=content_type,
             )
 
-        except IOError as exc:
+        except OSError as exc:
             last_exc = str(exc)
             if "checksum mismatch" in last_exc.lower():
                 # Don't retry checksum failures — the data is corrupt

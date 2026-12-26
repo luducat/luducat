@@ -17,8 +17,9 @@ from __future__ import annotations
 
 import logging
 import random
+from collections.abc import Callable
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import text
 
@@ -44,7 +45,7 @@ def details_cache_ttl_days(config) -> float:
     return max(0.25, ttl)
 
 
-def _parse_dt(value) -> Optional[datetime]:
+def _parse_dt(value) -> datetime | None:
     if not value:
         return None
     if isinstance(value, datetime):
@@ -67,7 +68,7 @@ class DetailsCache:
 
     def __init__(
         self,
-        engine: "Engine",
+        engine: Engine,
         store_name: str,
         ttl_days: float,
         now_fn: Callable[[], datetime] = utc_now,
@@ -98,7 +99,7 @@ class DetailsCache:
         self._rows = {r["store_app_id"]: dict(r) for r in rows}
         self._dirty.clear()
 
-    def get(self, app_id: str) -> Optional[dict[str, Any]]:
+    def get(self, app_id: str) -> dict[str, Any] | None:
         """Return cached details dict if fresh, None if stale or missing."""
         row = self._rows.get(app_id)
         if row is None:

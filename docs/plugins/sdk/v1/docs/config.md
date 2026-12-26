@@ -60,7 +60,9 @@ set_config_value("plugins.my_store.last_sync", "2025-01-15")
 
 - **Prefer `self.get_setting()` for plugin settings.** The `get_config_value`
   function accesses the global config. Plugin-specific settings are injected
-  via `self._settings` and accessed with `self.get_setting("key")`.
+  via `self._settings` and accessed with `self.get_setting("key")`. To change
+  one, call `self.set_setting("key", value)`; the plugin manager saves it with
+  the plugin's settings. Do not write to `self._settings` directly.
 - **SDK not initialized error.** These functions require the registry to be
   initialized. Don't call them at module level or in `__init__`. Use them
   inside methods.

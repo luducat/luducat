@@ -1,7 +1,7 @@
 {
   "name": "heroic",
   "display_name": "Heroic",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "author": "luducat",
   "description": "Import tags and favourites from Heroic",
   "min_luducat_version": "0.2.9.24",

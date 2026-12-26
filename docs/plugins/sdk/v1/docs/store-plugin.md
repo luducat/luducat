@@ -293,6 +293,12 @@ def get_account_identifier(self) -> Optional[str]:
     return self.get_credential("user_id")
 ```
 
+Return an id the store never changes for an account, such as a numeric user
+id. Do not return a display name, an e-mail address or a session cookie: the
+core stores the value and compares it on the next sync, and when the two
+differ it removes the store's games and syncs them again. For the same reason,
+keep returning the same kind of value in later versions of your plugin.
+
 ### Tag Sync
 
 If your store has user-defined tags/categories:

@@ -15,13 +15,12 @@ import re
 import shutil
 from datetime import datetime
 from pathlib import Path
-from typing import Optional, List, Dict
+
+from PySide6.QtCore import QObject, Signal
+from PySide6.QtGui import QColor, QFont, QPalette
+from PySide6.QtWidgets import QApplication
 
 from luducat.core.json_compat import json
-
-from PySide6.QtWidgets import QApplication
-from PySide6.QtGui import QPalette, QFont, QColor
-from PySide6.QtCore import QObject, Signal
 
 from .config import get_config_dir
 
@@ -1417,7 +1416,7 @@ class ThemeManager(QObject):
     theme_changed = Signal()
     zoom_changed = Signal(int)
 
-    def __init__(self, app: QApplication, parent: Optional[QObject] = None):
+    def __init__(self, app: QApplication, parent: QObject | None = None):
         super().__init__(parent)
         self.app = app
         self._current_theme = THEME_SYSTEM
@@ -1435,7 +1434,7 @@ class ThemeManager(QObject):
             self._base_font_size = 10  # Fallback
 
         # Delegate visual config (per-theme, read from theme.json delegate_config)
-        self._delegate_config: Dict[str, int] = dict(DEFAULT_DELEGATE_CONFIG)
+        self._delegate_config: dict[str, int] = dict(DEFAULT_DELEGATE_CONFIG)
 
         # Per-theme colors (from variant JSON or package metadata)
         from .theme_variables import DEFAULT_VALUES
@@ -1450,9 +1449,9 @@ class ThemeManager(QObject):
         self._navbar_icon_color: str = DEFAULT_VALUES["navbar_icon_color"]
 
         # Cache for generated QSS from variants
-        self._variant_qss_cache: Dict[str, str] = {}
+        self._variant_qss_cache: dict[str, str] = {}
 
-    def get_available_themes(self) -> List[Dict[str, str]]:
+    def get_available_themes(self) -> list[dict[str, str]]:
         """Get list of available themes
 
         Returns list of themes in order:
@@ -1542,7 +1541,7 @@ class ThemeManager(QObject):
 
         return themes
 
-    def get_theme_variants(self, theme_id: str) -> List[Dict[str, str]]:
+    def get_theme_variants(self, theme_id: str) -> list[dict[str, str]]:
         """Get available variants for a theme.
 
         For variant-based themes, returns all available JSON variants.
@@ -1568,12 +1567,12 @@ class ThemeManager(QObject):
         Reads the 'name' field from the JSON, falls back to filename.
         """
         try:
-            with open(json_path, 'r', encoding='utf-8') as f:
+            with open(json_path, encoding='utf-8') as f:
                 data = json.load(f)
                 if name := data.get("name"):
                     return name
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("No theme name in %s: %s", json_path, e)
 
         # Fallback: beautify filename
         return json_path.stem.replace("_", " ").replace("-", " ").title()
@@ -1591,13 +1590,13 @@ class ThemeManager(QObject):
                     data = json.load(f)
                     if name := data.get("name"):
                         return name
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("No theme name in %s: %s", package_path, e)
 
         # Fallback: beautify filename
         return package_path.stem.replace("_", " ").replace("-", " ").title()
 
-    def _load_package_qss(self, package_name: str) -> Optional[str]:
+    def _load_package_qss(self, package_name: str) -> str | None:
         """Load QSS from a .luducat-theme package.
 
         Also reads delegate_config from theme.json and updates self._delegate_config.
@@ -1648,7 +1647,7 @@ class ThemeManager(QObject):
             logger.error(f"Failed to load theme package {package_name}: {e}")
             return None
 
-    def _generate_qss_from_variant(self, variant_name: str) -> Optional[str]:
+    def _generate_qss_from_variant(self, variant_name: str) -> str | None:
         """Generate QSS from a variant JSON file.
 
         Uses the base.qss template and processes it with color variables
@@ -1705,19 +1704,19 @@ class ThemeManager(QObject):
         Falls back to filename
         """
         try:
-            with open(qss_path, 'r', encoding="utf-8") as f:
+            with open(qss_path, encoding="utf-8") as f:
                 first_line = f.readline().strip()
                 if first_line.startswith("/* Theme:") and first_line.endswith("*/"):
                     name = first_line[9:-2].strip()
                     if name:
                         return name
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("No theme name in %s: %s", qss_path, e)
 
         # Fallback: beautify filename
         return qss_path.stem.replace("_", " ").replace("-", " ").title()
 
-    def get_theme_metadata(self, qss_path: Path) -> Dict[str, str]:
+    def get_theme_metadata(self, qss_path: Path) -> dict[str, str]:
         """Extract metadata from QSS file comments.
 
         Uses _get_theme_display_name for the name, and parses
@@ -1739,7 +1738,7 @@ class ThemeManager(QObject):
         }
 
         try:
-            with open(qss_path, 'r', encoding="utf-8") as f:
+            with open(qss_path, encoding="utf-8") as f:
                 content = f.read(4000)  # First 4KB should contain metadata
 
             # Parse /* @meta ... */
@@ -1759,7 +1758,7 @@ class ThemeManager(QObject):
 
         return metadata
 
-    def _resolve_theme_urls(self, qss_content: str, assets_dir: Optional[Path] = None) -> str:
+    def _resolve_theme_urls(self, qss_content: str, assets_dir: Path | None = None) -> str:
         """Replace relative url() paths with absolute paths.
 
         Qt resolves url() relative to CWD, not the QSS file location.
@@ -1781,9 +1780,10 @@ class ThemeManager(QObject):
             # Skip absolute paths, URLs, and Qt resources
             if path.startswith('/') or path.startswith('http') or path.startswith(':'):
                 return match.group(0)
-            # Convert relative path to absolute
-            absolute_path = base_dir / path
-            return f'url({absolute_path})'
+            # Forward slashes and quotes: Qt reads a backslash as an escape ("\builder"
+            # broke the whole sheet on Windows), and a space would end the url().
+            absolute_path = (base_dir / path).as_posix()
+            return f'url("{absolute_path}")'
 
         pattern = r'url\(([^)]+)\)'
         return re.sub(pattern, replace_url, qss_content)
@@ -1838,7 +1838,7 @@ class ThemeManager(QObject):
         self.app.setFont(font)
         logger.debug(f"Synced app font: {font.family()} {font.pointSize()}pt")
 
-    def apply_theme(self, theme_id: str, variant: Optional[str] = None) -> bool:
+    def apply_theme(self, theme_id: str, variant: str | None = None) -> bool:
         """Apply a theme
 
         Args:
@@ -1908,8 +1908,8 @@ class ThemeManager(QObject):
                     self._score_negative = complete.get("score_negative", dv["score_negative"])
                     self._navbar_icon_color = complete.get(
                         "navbar_icon_color", dv["navbar_icon_color"])
-            except Exception:
-                pass  # Keep default
+            except Exception as e:
+                logger.debug("Theme colours incomplete, defaults kept: %s", e)
 
             try:
                 # Parse and apply palette from generated QSS
@@ -1980,7 +1980,7 @@ class ThemeManager(QObject):
                 return False
 
             try:
-                with open(qss_path, 'r', encoding="utf-8") as f:
+                with open(qss_path, encoding="utf-8") as f:
                     qss_content = f.read()
 
                 # Parse and apply palette if defined
@@ -2011,7 +2011,7 @@ class ThemeManager(QObject):
         """Get current variant name."""
         return self._current_variant
 
-    def get_delegate_config(self) -> Dict[str, int]:
+    def get_delegate_config(self) -> dict[str, int]:
         """Get current theme's delegate visual config.
 
         Returns dict with keys: image_radius, border_radius, hover_border_width.
@@ -2031,7 +2031,7 @@ class ThemeManager(QObject):
         """Get the current theme's navbar icon tint color."""
         return self._navbar_icon_color
 
-    def get_download_colors(self) -> Dict[str, str]:
+    def get_download_colors(self) -> dict[str, str]:
         """Get download status colors for the current theme."""
         return {
             "completed": self._download_completed,
@@ -2040,14 +2040,14 @@ class ThemeManager(QObject):
             "outdated": self._download_outdated,
         }
 
-    def get_score_colors(self) -> Dict[str, str]:
+    def get_score_colors(self) -> dict[str, str]:
         """Get score tint colors for the current theme."""
         return {
             "positive": self._score_positive,
             "negative": self._score_negative,
         }
 
-    def _parse_palette(self, qss_content: str) -> Optional[QPalette]:
+    def _parse_palette(self, qss_content: str) -> QPalette | None:
         """Parse @palette section from QSS content and create QPalette.
 
         QSS files can define palette colors using a special comment block:

@@ -112,6 +112,7 @@ self.set_credential("api_key", new_key)
 
 # Settings
 value = self.get_setting("auto_enrich", default=True)
+self.set_setting("last_seen_build", "1.2.3")  # persisted with the plugin settings
 
 # Privacy
 if self.has_local_data_consent():

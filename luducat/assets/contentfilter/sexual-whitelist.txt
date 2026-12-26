@@ -1,0 +1,68 @@
+# luducat content filter: publishers and franchises that are waved through,
+# and single titles of theirs that count as mild all the same
+#
+# Read for the sexual-content score.
+#
+# One rule per line: field:value:score
+# The score is a whole number from -99 to +99. Plus raises, minus lowers.
+# A matching rule also tells the filter that the game is known.
+
+# Publishers and developers
+publisher:infocom:-20
+developer:infocom:-20
+publisher:sierra:-20
+publisher:sierra entertainment:-20
+publisher:sierra on-line:-20
+publisher:sierra online:-20
+developer:sierra:-20
+developer:sierra entertainment:-20
+developer:sierra on-line:-20
+developer:sierra online:-20
+
+# Franchises
+title:sakura:-30
+
+# Harmless series: sports, racing, farming and vehicle simulation.
+# A genre tag cannot be trusted for this, so they are named.
+title:american truck simulator:-20
+title:bus simulator:-20
+title:efootball:-20
+title:euro truck simulator:-20
+title:f1:-20
+title:farming simulator:-20
+title:fifa:-20
+title:football manager:-20
+title:forza:-20
+title:gran turismo:-20
+title:microsoft flight simulator:-20
+title:nba:-20
+title:pro evolution soccer:-20
+title:top spin:-20
+title:trackmania:-20
+title:train sim world:-20
+title:train simulator:-20
+title:virtua tennis:-20
+
+# More harmless series and kinds of game. -10 or lower also tells the
+# filter that the game is known; -5 is only a nudge, for words that less
+# harmless games use as well.
+title:alpha centauri:-10
+title:bejeweled:-10
+title:chess:-10
+title:civilization:-10
+title:colonization:-10
+title:construction simulator:-10
+title:cooking:-10
+title:delicious:-10
+title:diner dash:-10
+title:flight simulator:-10
+title:master of magic:-10
+title:master of orion:-10
+title:mechanic simulator:-10
+title:rally:-10
+title:rallye:-10
+title:rugby:-10
+title:zuma:-10
+title:jigsaw:-5
+title:mahjong:-5
+title:solitaire:-5

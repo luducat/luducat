@@ -17,16 +17,16 @@ After sync finishes, shows a summary label that disappears on click.
 
 import logging
 import time
-from typing import Optional
 
-from PySide6.QtCore import Qt, Signal, QTimer, QRectF
+from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import (
-    QWidget,
     QHBoxLayout,
     QLabel,
     QProgressBar,
+    QProgressDialog,
     QPushButton,
+    QWidget,
 )
 
 from luducat.core.plugin_manager import PluginManager
@@ -34,12 +34,23 @@ from luducat.core.plugin_manager import PluginManager
 logger = logging.getLogger(__name__)
 
 
+def use_striped_bar(dialog: QProgressDialog) -> "StripedProgressBar":
+    """Give a progress dialog the striped bar; QProgressDialog.setBar resets the range to 0..100,
+    which turned a busy (0, 0) dialog into an empty 0% bar."""
+    low, high = dialog.minimum(), dialog.maximum()
+    bar = StripedProgressBar(dialog)
+    dialog.setBar(bar)
+    dialog.setRange(low, high)
+    return bar
+
+
 class StripedProgressBar(QProgressBar):
     """Progress bar with animated diagonal stripes.
 
-    Uses palette colors for theme integration:
-    - Base: background
-    - Mid: border
+    It paints itself, so QSS ::chunk rules do not reach it; a theme sets its palette colors instead
+    (selection-background-color, color, ... on StripedProgressBar or an id):
+    - Button: background
+    - Dark: border
     - Highlight: chunk fill (accent color)
     - HighlightedText: text over chunk
     - Text: text over empty area
@@ -53,7 +64,7 @@ class StripedProgressBar(QProgressBar):
     BORDER_RADIUS = 3
     ANIMATION_INTERVAL_MS = 30  # ~33 FPS
 
-    def __init__(self, parent: Optional[QWidget] = None):
+    def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self._stripe_offset = 0
         self._anim_timer = QTimer(self)
@@ -80,10 +91,10 @@ class StripedProgressBar(QProgressBar):
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
 
         # --- Background + border ---
-        bg_color = pal.color(QPalette.ColorRole.Button)
+        # Brushes, not colors: a theme's QSS gradient lives in the brush and its color() is black
         border_color = pal.color(QPalette.ColorRole.Dark)
         painter.setPen(QPen(border_color, 1.0))
-        painter.setBrush(bg_color)
+        painter.setBrush(pal.brush(QPalette.ColorRole.Button))
         painter.drawRoundedRect(rect, self.BORDER_RADIUS, self.BORDER_RADIUS)
 
         # --- Chunk rect ---
@@ -106,7 +117,7 @@ class StripedProgressBar(QProgressBar):
             chunk_rect = QRectF(inset.x(), inset.y(), chunk_w, inset.height())
 
         # --- Chunk fill + stripes ---
-        highlight = pal.color(QPalette.ColorRole.Highlight)
+        highlight = pal.brush(QPalette.ColorRole.Highlight)
         stripe_color = QColor(0, 0, 0, 30)
 
         # Clip to chunk within rounded inset (prevents stripe overflow)
@@ -146,12 +157,16 @@ class StripedProgressBar(QProgressBar):
         painter.end()
 
     def _paint_text(self, painter: QPainter, bar_rect: QRectF,
-                    chunk_rect: Optional[QRectF]) -> None:
+                    chunk_rect: QRectF | None) -> None:
         """Draw centered format text with correct colors for chunk/empty areas."""
         if not self.isTextVisible():
             return
         text = self.format()
         if not text:
+            return
+        busy = self.minimum() == self.maximum() == 0 or self.value() < self.minimum()
+        if busy and any(p in text for p in ("%p", "%v", "%m")):
+            # A busy or unset bar has no number to show; plain status text still is
             return
         # Resolve Qt format placeholders (QProgressBar does this internally
         # in its own paintEvent, but we bypass that with custom painting)
@@ -206,7 +221,7 @@ class SyncWidget(QWidget):
     skip_requested = Signal()
     cancel_requested = Signal()
 
-    def __init__(self, parent: Optional[QWidget] = None):
+    def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("syncWidget")
         self.setFixedHeight(36)

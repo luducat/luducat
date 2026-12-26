@@ -13,18 +13,19 @@ Both phases run sequentially in a background worker thread.
 import asyncio
 import logging
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any
 
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QLabel,
-    QProgressBar,
     QPushButton,
     QTextEdit,
     QVBoxLayout,
 )
+
+from ..sync_widget import StripedProgressBar
 
 logger = logging.getLogger(__name__)
 
@@ -151,7 +152,7 @@ class GogdbImportDialog(QDialog):
     def __init__(self, gog_store, parent=None):
         super().__init__(parent)
         self.gog_store = gog_store
-        self.worker: Optional[GogDataUpdateWorker] = None
+        self.worker: GogDataUpdateWorker | None = None
         self._started = False
         self._finished = False
 
@@ -187,8 +188,8 @@ class GogdbImportDialog(QDialog):
                     total_count=stats['total_count'])
             )
             layout.addWidget(stats_label)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("GOGdb stats unavailable: %s", e)
 
         # Phase indicators
         phase_layout = QHBoxLayout()
@@ -211,7 +212,7 @@ class GogdbImportDialog(QDialog):
         self.phase_label = QLabel(_("Ready"))
         layout.addWidget(self.phase_label)
 
-        self.progress_bar = QProgressBar()
+        self.progress_bar = StripedProgressBar()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
         layout.addWidget(self.progress_bar)
@@ -335,7 +336,7 @@ class GogdbImportDialog(QDialog):
             if current == 0:
                 self.log(message)
 
-    def on_finished(self, stats: Dict[str, Any]):
+    def on_finished(self, stats: dict[str, Any]):
         """Handle completion of both phases."""
         self._finished = True
 

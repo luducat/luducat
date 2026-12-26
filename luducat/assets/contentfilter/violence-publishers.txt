@@ -1,0 +1,94 @@
+# luducat content filter: publishers and developers as hints for the
+# violence score
+#
+# Plus for houses whose games are mostly violent, minus for houses whose
+# games are harmless. A hint never decides alone: together, publisher and
+# developer rules add at most +30 to a game and take off at most 20.
+# A minus rule also tells the filter that the game is known.
+#
+# One rule per line: field:value:score
+# Names are compared without "Inc.", "LLC", "GmbH" and the like.
+
+publisher:sega:+10
+publisher:sega corporation:+10
+developer:sega enterprises, ltd.:+10
+publisher:sega games:+10
+publisher:sega of america:+10
+
+developer:creative assembly:+15
+
+developer:neocore games:+10
+publisher:neocore games:+10
+
+publisher:cd projekt:+20
+developer:cd projekt red:+20
+
+publisher:thq nordic:+10
+publisher:devolver digital:+15
+publisher:bethesda softworks:+20
+publisher:bethesda softworks llc:+20
+
+publisher:deep silver:+10
+publisher:blizzard entertainment:+15
+
+publisher:ubisoft:+20
+developer:ubisoft montreal:+20
+
+publisher:nightdive studios:+10
+developer:nightdive studios:+10
+publisher:rebellion:+20
+publisher:valve:+15
+
+publisher:cdv software:-5
+publisher:cdv software entertainment:-5
+
+publisher:croteam:+15
+
+publisher:ea sports:-10
+
+publisher:chucklefish:-5
+publisher:chucklefish games:-5
+
+publisher:assemble entertainment:-10
+developer:daedalic entertainment:-10
+
+developer:id software:+20
+
+developer:rockstar games:+20
+publisher:rockstar games:+20
+
+publisher:electronic arts:+10
+developer:gearbox software:+15
+
+publisher:microids:-10
+
+publisher:sierra on-line:-15
+developer:sierra on-line:-15
+developer:lucasfilm games:-20
+publisher:lucasfilm games:-20
+developer:lucasarts:-15
+
+publisher:alawar:-10
+publisher:alawar casual:-10
+publisher:alawar entertainment:-10
+
+publisher:gamehouse:-10
+
+publisher:astragon entertainment:-10
+publisher:astragon entertainment gmbh:-10
+
+publisher:bfg entertainment:-10
+publisher:big fish games:-10
+publisher:big fish studios:-10
+
+publisher:3d realms:+10
+
+publisher:artifex mundi:-10
+publisher:popcap games:-15
+developer:popcap games:-15
+
+developer:humongous entertainment:-25
+publisher:humongous entertainment:-25
+
+publisher:bohemia interactive:+15
+developer:bohemia interactive:+15

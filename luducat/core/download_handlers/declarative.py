@@ -32,17 +32,13 @@ logger = logging.getLogger(__name__)
 
 
 def register_declarative_handlers(plugin_manager) -> int:
-    """Register one handler per virtual store that declares downloads.
-
-    Called at startup (main_window) after plugins are loaded. Stores
-    without a downloads section are skipped; a store whose section is
-    unusable is logged and skipped so one bad ruleset cannot take the
-    others down. Re-registration (plugin reload) is tolerated.
+    """Register one handler per virtual store that enables downloads and unregister a store switched
+    off. An unusable section is logged and skipped, so one bad ruleset cannot take the others down.
 
     Returns:
         Number of handlers newly registered.
     """
-    from luducat.core.download_handlers import register
+    from luducat.core.download_handlers import register, unregister
 
     engine = plugin_manager.get_plugin("store_engine")
     if engine is None or not getattr(engine, "enabled", True):
@@ -55,6 +51,7 @@ def register_declarative_handlers(plugin_manager) -> int:
         if not store.get_setting("enable_downloads", False):
             logger.debug("Downloads disabled for %s, skipping handler",
                          store.store_name)
+            unregister(store.store_name)
             continue
         try:
             register(DeclarativeDownloadHandler(store))

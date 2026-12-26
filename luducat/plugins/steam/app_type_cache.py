@@ -102,6 +102,20 @@ class AppTypeCache:
         )
         self._conn.commit()
 
+    def store_client_info(self, entries: list[tuple[int, str, str | None]]):
+        """Store (appid, type, name) from the Steam client's own cache; a known type and a non-empty
+        name already there are kept, so the client only fills gaps."""
+        if not entries:
+            return
+        now = int(time.time())
+        self._conn.executemany(
+            "INSERT INTO apps (appid, type, name, is_free, resolved_at) VALUES (?, ?, ?, 0, ?) "
+            "ON CONFLICT(appid) DO UPDATE SET type = COALESCE(apps.type, excluded.type), "
+            "name = COALESCE(NULLIF(apps.name, ''), excluded.name), resolved_at = excluded.resolved_at",
+            [(a, t, n, now) for a, t, n in entries],
+        )
+        self._conn.commit()
+
     def get_type(self, appid: int) -> str | None:
         """Get cached type for an app, or None if not cached."""
         row = self._conn.execute(
@@ -124,29 +138,24 @@ class AppTypeCache:
         batch = sorted(appids)
         for i in range(0, len(batch), 500):
             chunk = batch[i:i + 500]
-            placeholders = ",".join("?" * len(chunk))
-            rows = self._conn.execute(
-                f"SELECT appid, type FROM apps WHERE appid IN ({placeholders})",
-                chunk,
-            ).fetchall()
+            placeholders = ",".join("?" * len(chunk))  # only "?" marks go into the SQL text
+            sql = f"SELECT appid, type FROM apps WHERE appid IN ({placeholders})"  # nosec B608
+            rows = self._conn.execute(sql, chunk).fetchall()
             for appid, app_type in rows:
                 results[appid] = app_type
         return results
 
     def get_names(self, appids: set[int]) -> dict[int, str | None]:
-        """Bulk lookup: return {appid: name} for cached entries that have a name."""
+        """Bulk lookup: return {appid: name} for cached entries with a non-empty name."""
         if not appids:
             return {}
         results = {}
         batch = sorted(appids)
         for i in range(0, len(batch), 500):
             chunk = batch[i:i + 500]
-            placeholders = ",".join("?" * len(chunk))
-            rows = self._conn.execute(
-                f"SELECT appid, name FROM apps WHERE appid IN ({placeholders})"
-                " AND name IS NOT NULL",
-                chunk,
-            ).fetchall()
+            placeholders = ",".join("?" * len(chunk))  # only "?" marks go into the SQL text
+            sql = f"SELECT appid, name FROM apps WHERE appid IN ({placeholders}) AND name IS NOT NULL AND name != ''"  # nosec B608
+            rows = self._conn.execute(sql, chunk).fetchall()
             for appid, name in rows:
                 results[appid] = name
         return results
@@ -164,12 +173,10 @@ class AppTypeCache:
         batch = sorted(appids)
         for i in range(0, len(batch), 500):
             chunk = batch[i:i + 500]
-            placeholders = ",".join("?" * len(chunk))
-            rows = self._conn.execute(
-                f"SELECT appid FROM apps WHERE appid IN ({placeholders}) "
-                "AND (type IS NOT NULL OR resolved_at >= ?)",
-                (*chunk, cutoff),
-            ).fetchall()
+            placeholders = ",".join("?" * len(chunk))  # only "?" marks go into the SQL text
+            sql = (f"SELECT appid FROM apps WHERE appid IN ({placeholders}) "  # nosec B608
+                   "AND (type IS NOT NULL OR resolved_at >= ?)")
+            rows = self._conn.execute(sql, (*chunk, cutoff)).fetchall()
             settled.update(row[0] for row in rows)
         return appids - settled
 

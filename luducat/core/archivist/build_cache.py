@@ -1,26 +1,18 @@
 # This file is part of luducat. License: GPL-3.0-or-later. Contact: luducat@trinity2k.net
 """Build-number cache for the archive update check (store_build_cache).
 
-The update scan compares the build number on disk against the build
-number GOG currently serves; both are expensive enough to cache. Rows
-carry a jittered freshness horizon baked in at persist time: TTL (days,
-config downloads.build_cache_ttl_days, clamped >= 1) +/- 20% computed
-in hours, so a library scanned in one sitting does not expire in one
-sitting either (a 7-day TTL spreads per-game horizons over roughly
-134-202 hours).
-
-Writes are batched: the scan runs over thousands of games, and a
-per-game commit would turn the cache into the bottleneck it exists to
-remove. flush() runs automatically every FLUSH_EVERY dirty rows; the
-scan calls it once more when it finishes or gets cancelled.
+Rows carry a jittered freshness horizon (downloads.build_cache_ttl_days
++/- 20%), so a library scanned in one sitting does not expire in one.
+Writes are batched; flush() runs every FLUSH_EVERY dirty rows.
 """
 
 from __future__ import annotations
 
 import logging
 import random
+from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Callable, Optional
+from typing import TYPE_CHECKING
 
 from sqlalchemy import text
 
@@ -32,20 +24,23 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _JITTER_FRACTION = 0.2
+# Short enough that a new GOG build surfaces within a couple of days.
+DEFAULT_TTL_DAYS = 2
 
 
 def cache_ttl_days(config) -> int:
     """Configured build-cache TTL in days, clamped to the 1-day minimum."""
     if config is None:
-        return 7
+        return DEFAULT_TTL_DAYS
     try:
-        ttl = int(config.get("downloads.build_cache_ttl_days", 7))
+        ttl = int(config.get("downloads.build_cache_ttl_days",
+                             DEFAULT_TTL_DAYS))
     except (TypeError, ValueError):
-        return 7
+        return DEFAULT_TTL_DAYS
     return max(1, ttl)
 
 
-def _parse_dt(value) -> Optional[datetime]:
+def _parse_dt(value) -> datetime | None:
     if not value:
         return None
     if isinstance(value, datetime):
@@ -70,7 +65,7 @@ class BuildCache:
 
     def __init__(
         self,
-        engine: "Engine",
+        engine: Engine,
         store_name: str,
         ttl_days: int,
         now_fn: Callable[[], datetime] = utc_now,
@@ -111,14 +106,14 @@ class BuildCache:
         expires = _parse_dt(row.get(f"{side}_expires_at"))
         return expires is not None and expires > self._now_fn()
 
-    def local_build(self, app_id: str) -> Optional[int]:
+    def local_build(self, app_id: str) -> int | None:
         """Cached on-disk build, only while its horizon holds."""
         if not self._fresh(app_id, "local"):
             return None
         return self._rows[app_id].get("local_build")
 
     def online_build(self, app_id: str,
-                     allow_stale: bool = False) -> Optional[int]:
+                     allow_stale: bool = False) -> int | None:
         """Cached online build; allow_stale serves the offline path.
 
         Offline there is nothing better than the last known answer,
@@ -148,7 +143,7 @@ class BuildCache:
             "online_expires_at": None,
         })
 
-    def _set(self, app_id: str, side: str, build: Optional[int]) -> None:
+    def _set(self, app_id: str, side: str, build: int | None) -> None:
         now = self._now_fn()
         row = self._row(app_id)
         row[f"{side}_build"] = build
@@ -211,9 +206,48 @@ class BuildCache:
         self._dirty.clear()
 
 
-def load_builds(engine: "Engine",
-                store_name: str) -> dict[str, tuple[Optional[int],
-                                                    Optional[int]]]:
+def invalidate_local(conn, keys: Iterable[tuple[str, str]]) -> None:
+    """Every manifest write voids the local build here, in its own transaction (lud-8gn3)."""
+    payload = [{"store": store, "app": app} for store, app in sorted(keys)
+               if store and app]
+    if not payload:
+        return
+    conn.execute(
+        text(
+            "UPDATE store_build_cache SET local_build = NULL, "
+            "local_checked_at = NULL, local_expires_at = NULL "
+            "WHERE store_name = :store AND store_app_id = :app"
+        ),
+        payload,
+    )
+
+
+def reset_local_builds(engine: Engine) -> int:
+    """For rows cached before manifest writes voided them: they can predate a download."""
+    with engine.connect() as conn:
+        result = conn.execute(text(
+            "UPDATE store_build_cache SET local_build = NULL, "
+            "local_checked_at = NULL, local_expires_at = NULL"
+        ))
+        conn.commit()
+    return result.rowcount
+
+
+def run_pending_local_reset(config, engine: Engine) -> int:
+    """One-time reset flagged by config migration v8; 0 when not flagged."""
+    if not config.get("_pending_build_cache_reset", False):
+        return 0
+    # The flag goes only after the reset ran: a failed one is tried again
+    count = reset_local_builds(engine)
+    logger.info("Build cache: voided %d cached local build(s)", count)
+    config.set("_pending_build_cache_reset", None)
+    config.save()
+    return count
+
+
+def load_builds(engine: Engine,
+                store_name: str) -> dict[str, tuple[int | None,
+                                                    int | None]]:
     """All cached (local, online) builds for a store, freshness ignored.
 
     Display helper for the review dialog: persisted audit results are

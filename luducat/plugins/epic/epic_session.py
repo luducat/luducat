@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Callable, Dict, Optional
+from collections.abc import Callable
+from typing import Any
 
 from luducat.plugins.sdk.json import json
 
@@ -50,7 +51,7 @@ class EpicSession:
 
     def __init__(
         self,
-        get_credential: Callable[[str], Optional[str]],
+        get_credential: Callable[[str], str | None],
         set_credential: Callable[[str, str], None],
         delete_credential: Callable[[str], None],
         get_setting: Callable[..., Any],
@@ -63,7 +64,7 @@ class EpicSession:
         self._http = http_client
 
         # In-memory session cache (loaded from keyring on first access)
-        self._session: Optional[Dict[str, Any]] = None
+        self._session: dict[str, Any] | None = None
         self._session_loaded = False
 
     # ── Properties ──────────────────────────────────────────────────────
@@ -75,19 +76,19 @@ class EpicSession:
         return session is not None and bool(session.get("access_token"))
 
     @property
-    def access_token(self) -> Optional[str]:
+    def access_token(self) -> str | None:
         """Current access token, or None if not authenticated."""
         session = self._load_session()
         return session.get("access_token") if session else None
 
     @property
-    def account_id(self) -> Optional[str]:
+    def account_id(self) -> str | None:
         """Authenticated account ID."""
         session = self._load_session()
         return session.get("account_id") if session else None
 
     @property
-    def display_name(self) -> Optional[str]:
+    def display_name(self) -> str | None:
         """Authenticated display name."""
         session = self._load_session()
         return session.get("display_name") if session else None
@@ -122,7 +123,7 @@ class EpicSession:
 
         return session["access_token"]
 
-    def exchange_authorization_code(self, code: str) -> Dict[str, Any]:
+    def exchange_authorization_code(self, code: str) -> dict[str, Any]:
         """Exchange an authorization code for OAuth tokens.
 
         Args:
@@ -154,13 +155,10 @@ class EpicSession:
 
         data = response.json()
         self._store_session(data)
-        logger.info(
-            "Epic authentication successful: %s",
-            data.get("displayName", "unknown"),
-        )
+        logger.info("Epic authentication successful")
         return self._load_session()
 
-    def refresh(self, refresh_token: Optional[str] = None) -> Dict[str, Any]:
+    def refresh(self, refresh_token: str | None = None) -> dict[str, Any]:
         """Refresh the OAuth session using a refresh token.
 
         Args:
@@ -225,7 +223,8 @@ class EpicSession:
             )
             logger.info("Epic session revoked")
         except Exception as e:
-            logger.warning("Failed to revoke Epic session: %s", e)
+            # The error text carries the request URL, and the token is part of its path.
+            logger.warning("Failed to revoke Epic session: %s", type(e).__name__)
 
         self.clear()
 
@@ -233,8 +232,8 @@ class EpicSession:
         """Delete session from keyring and clear in-memory state."""
         try:
             self._delete_credential("oauth_session")
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("Could not delete the Epic session: %s", type(e).__name__)
         self._session = None
         self._session_loaded = False
         logger.debug("Epic session cleared")
@@ -304,7 +303,7 @@ class EpicSession:
         # 2. Fetch from proxy (caches in keyring)
         return self.fetch_credentials()
 
-    def _load_session(self) -> Optional[Dict[str, Any]]:
+    def _load_session(self) -> dict[str, Any] | None:
         """Load session from keyring (cached in memory after first load)."""
         if self._session_loaded:
             return self._session
@@ -318,15 +317,15 @@ class EpicSession:
                 self._session = None
                 try:
                     self._delete_credential("oauth_session")
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.warning("Could not delete the corrupt Epic session: %s", type(e).__name__)
         else:
             self._session = None
 
         self._session_loaded = True
         return self._session
 
-    def _store_session(self, oauth_response: Dict[str, Any]) -> None:
+    def _store_session(self, oauth_response: dict[str, Any]) -> None:
         """Store OAuth response as session in keyring.
 
         Args:

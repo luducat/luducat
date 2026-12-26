@@ -1,0 +1,115 @@
+# luducat content filter: hidden at the strict level only
+#
+# A game named here is shown up to the moderate level and hidden at strict,
+# whatever else is known about it. The role-playing exemption of the
+# violence score does not apply here.
+#
+# One rule per line: field:value:score
+# The score is a whole number from -99 to +99. A mark of 60 or more hides
+# the game at strict; +80 stays over that even with a harmless publisher.
+# "title" matches whole words anywhere in a title, "game" the whole title.
+# A minus line for one game is an exception to a franchise word.
+
+title:alan wake:+80
+title:alien: isolation:+80
+title:aliens:+80
+title:alone in the dark:+80
+title:arma:+80
+title:assassin's creed:+80
+title:battlefield:+80
+title:bayonetta:+80
+title:bioshock:+80
+title:blake stone:+80
+title:blitzkrieg:+80
+title:blood bowl:+80
+title:blood omen:+80
+title:blood rayne:+80
+title:bloodlust:+80
+title:bloodnet:+80
+title:bloodrayne:+80
+title:borderlands:+80
+title:brothers in arms:+80
+title:call of duty:+80
+title:call of juarez:+80
+title:cannon fodder:+80
+title:carmageddon:+80
+title:carrion:+80
+title:command & conquer:+80
+title:command and conquer:+80
+title:company of heroes:+80
+title:corpse killer:+80
+title:corpse party:+80
+title:counter-strike:+80
+title:cryostasis:+80
+title:crysis:+80
+title:darksiders:+80
+title:day of defeat:+80
+title:daymare:+80
+title:dead age:+80
+title:dead army:+80
+title:dead by daylight:+80
+title:dead island:+80
+title:dead rising:+80
+title:dead space:+80
+title:deadly dozen:+80
+title:deadly premonition:+80
+title:deadpool:+80
+title:death road to canada:+80
+title:death stranding:+80
+title:deathloop:+80
+title:delta force:+80
+title:destroy all humans:+80
+title:detroit: become human:+80
+title:deus ex:+80
+title:diablo:+80
+title:doom:+80
+title:doorways:+80
+title:duke nukem:+80
+title:fallout:+80
+title:far cry:+80
+title:half-life:+80
+title:heretic:+80
+title:hexen:+80
+title:legacy of kain:+80
+title:medal of honor:+80
+title:metal gear:+80
+title:modern warfare:+80
+title:mortal kombat:+80
+title:phantasmagoria:+80
+title:planescape:+80
+title:project zomboid:+80
+title:quake:+80
+title:red alert:+80
+title:resident evil:+80
+title:rimworld:+80
+title:shadow warrior:+80
+title:shivers:+80
+title:silent hill:+80
+title:sniper elite:+80
+title:swat:+80
+title:system shock:+80
+title:tom clancy:+80
+title:total war:+80
+title:unreal:+80
+title:wolfenstein:+80
+
+# Dark Souls and its kind
+title:dark souls:+80
+title:elden ring:+80
+title:lies of p:+80
+title:lords of the fallen:+80
+title:mortal shell:+80
+title:nioh:+80
+title:salt and sanctuary:+80
+title:sekiro:+80
+title:the surge:+80
+
+# Single games whose name is an ordinary word
+game:brink:+80
+game:control:+80
+game:control ultimate edition:+80
+game:the thing:+80
+game:the thing: remastered:+80
+
+# Exceptions
+game:unreal world:-80

@@ -620,8 +620,9 @@ class GogdbImporter:
                     try:
                         with open(prices_file, encoding="utf-8") as pf:
                             price_data = json.load(pf)
-                    except Exception:
-                        pass  # Price data is optional
+                    except (OSError, ValueError) as e:
+                        # Price data is optional; the product imports without it.
+                        logger.debug("GOGdb prices unreadable in %s: %s", prices_file, e)
 
                 # Parse and create game
                 game = self._parse_product(data, price_data)

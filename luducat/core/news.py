@@ -11,12 +11,47 @@ When bumping APP_VERSION, add a new entry at the top of NEWS_ENTRIES
 and a corresponding entry in UPDATE_SUMMARIES.
 """
 
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 # News entries - newest first
 # Format: list of dicts with version, date, and items
 # Each item has optional "section" prefix and required "text"
-NEWS_ENTRIES: List[Dict[str, Any]] = [
+NEWS_ENTRIES: list[dict[str, Any]] = [
+    {
+        "version": "0.8.7",
+        "date": "2026-12-26",
+        "items": [
+            {"section": "", "text":
+             "New theme: Christmas Eve"},
+            {"section": "Downloads", "text":
+             "ZOOM games can be downloaded; ZOOM, JAST USA and MangaGamer get "
+             "an Enable Downloads switch, off by default"},
+            {"section": "Downloads", "text":
+             "Download from... picks the store when a game is on several"},
+            {"section": "Content filter", "text":
+             "Tells adult-only games from games that are merely rated 18"},
+            {"section": "Launch", "text":
+             "The launch button shows a game's own launch choice, runner or "
+             "platform"},
+            {"section": "Launch", "text":
+             "Launch options from the program picker and the settings tab no "
+             "longer overwrite each other"},
+            {"section": "Steam", "text":
+             "Games the Steam API leaves out are read from the local Steam "
+             "client; open betas show up"},
+            {"section": "Sync", "text":
+             "A cancelled or incomplete sync no longer removes owned games"},
+            {"section": "Covers", "text":
+             "Fewer repeated image requests when a server is busy"},
+            {"section": "", "text":
+             "Download links, account ids and names are kept out of the logs"},
+            {"section": "UI", "text":
+             "Descriptions use the theme's font; all progress bars are striped"},
+            {"section": "", "text":
+             "The setup wizard logs in to ZOOM, JAST USA and MangaGamer; theme "
+             "packages load whatever the Windows account name"},
+        ],
+    },
     {
         "version": "0.8.6",
         "date": "2026-11-07",
@@ -277,7 +312,28 @@ def get_news_html() -> str:
 
 # Written at version bump, keyed like NEWS_ENTRIES; only the latest feeds the proxy.
 # new: UX features, stores, plugins. improved: changes to existing things. fixed: bugfixes.
-UPDATE_SUMMARIES: Dict[str, Dict[str, List[str]]] = {
+UPDATE_SUMMARIES: dict[str, dict[str, list[str]]] = {
+    "0.8.7": {
+        "new": [
+            "Christmas Eve theme",
+            "ZOOM downloads, Enable Downloads switch for ZOOM, JAST USA, MangaGamer",
+            "Download from... per store",
+        ],
+        "improved": [
+            "Content filter tells adult-only games from 18-rated ones",
+            "Launch button shows a game's own runner or platform",
+            "Steam games missing from the API read from the local client",
+            "Striped progress bars everywhere, descriptions in the theme's font",
+        ],
+        "fixed": [
+            "Cancelled or incomplete sync removed owned games",
+            "Launch options overwrote each other",
+            "Image request storms on busy servers",
+            "Download links and account names in the logs",
+            "Setup wizard login for ZOOM, JAST USA, MangaGamer",
+            "Theme packages on some Windows account names",
+        ],
+    },
     "0.8.6": {
         "new": [
             "Platform filter",
@@ -412,17 +468,17 @@ UPDATE_SUMMARIES: Dict[str, Dict[str, List[str]]] = {
 _SUMMARY_LABELS = [("new", "New"), ("improved", "Improved"), ("fixed", "Fixed")]
 
 
-def get_update_summary(version: str) -> Optional[Dict[str, List[str]]]:
+def get_update_summary(version: str) -> dict[str, list[str]] | None:
     """Get the curated update summary for a specific version."""
     return UPDATE_SUMMARIES.get(version)
 
 
-def format_summary_text(summary: Dict[str, List[str]]) -> str:
+def format_summary_text(summary: dict[str, list[str]]) -> str:
     """Format a summary dict into plain text for tooltips.
 
     Skips empty categories.
     """
-    parts: List[str] = []
+    parts: list[str] = []
     for key, label in _SUMMARY_LABELS:
         items = summary.get(key, [])
         if items:
@@ -432,12 +488,12 @@ def format_summary_text(summary: Dict[str, List[str]]) -> str:
     return "\n".join(parts)
 
 
-def format_summary_html(summary: Dict[str, List[str]]) -> str:
+def format_summary_html(summary: dict[str, list[str]]) -> str:
     """Format a summary dict into HTML for scrollable display.
 
     Skips empty categories.
     """
-    html: List[str] = []
+    html: list[str] = []
     for key, label in _SUMMARY_LABELS:
         items = summary.get(key, [])
         if items:

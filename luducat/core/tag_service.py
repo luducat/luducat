@@ -8,22 +8,23 @@ Extracted from GameService to reduce its responsibilities.
 """
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Optional
 
 from sqlalchemy import func, text
 from sqlalchemy.orm.attributes import flag_modified
 
+from .constants import DEFAULT_TAG_COLOR, TAG_SOURCE_COLORS
 from .database import (
     Database,
-    Game as DbGame,
     GameTag,
     StoreGame,
     UserTag,
     get_or_create_user_data,
     normalize_title,
 )
-from .constants import DEFAULT_TAG_COLOR, TAG_SOURCE_COLORS
-from .dt import utc_now
+from .database import (
+    Game as DbGame,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +43,7 @@ class TagService:
 
     # ── Internal helpers ──────────────────────────────────────────────
 
-    def _tag_to_dict(self, tag: UserTag) -> Dict[str, Any]:
+    def _tag_to_dict(self, tag: UserTag) -> dict[str, Any]:
         """Convert a UserTag ORM object to a dict with all fields."""
         return {
             "id": tag.id,
@@ -59,8 +60,8 @@ class TagService:
     # ── Store sync ────────────────────────────────────────────────────
 
     def _apply_tag_sync_data(
-        self, store_name: str, tag_data: Dict[str, Any]
-    ) -> Dict[str, int]:
+        self, store_name: str, tag_data: dict[str, Any]
+    ) -> dict[str, int]:
         """Apply tag and favorite sync data from a store plugin.
 
         Handles mapping store-side user tags to luducat UserTag entries
@@ -105,7 +106,7 @@ class TagService:
                     if isinstance(entry, dict):
                         suppressed.add((entry.get("name", ""), entry.get("source", "")))
 
-            tag_cache: Dict[str, UserTag] = {}
+            tag_cache: dict[str, UserTag] = {}
             for tag_name in all_tag_names:
                 # Check re-import suppression
                 if (tag_name, store_name) in suppressed:
@@ -281,7 +282,7 @@ class TagService:
         finally:
             session.close()
 
-    def get_all_tags(self) -> List[Dict[str, Any]]:
+    def get_all_tags(self) -> list[dict[str, Any]]:
         """Get all user tags.
 
         Returns:
@@ -297,7 +298,7 @@ class TagService:
         finally:
             session.close()
 
-    def get_tag_game_counts(self) -> Dict[int, int]:
+    def get_tag_game_counts(self) -> dict[int, int]:
         """Get the number of games assigned to each tag.
 
         Returns:
@@ -310,14 +311,14 @@ class TagService:
                 .group_by(GameTag.tag_id)
                 .all()
             )
-            return {tag_id: count for tag_id, count in rows}
+            return dict(rows)
         except Exception as e:
             logger.warning(f"Failed to get tag game counts: {e}")
             return {}
         finally:
             session.close()
 
-    def get_game_tags(self, game_id: str) -> List[Dict[str, Any]]:
+    def get_game_tags(self, game_id: str) -> list[dict[str, Any]]:
         """Get tags for a specific game.
 
         Args:
@@ -344,10 +345,10 @@ class TagService:
         color: str = DEFAULT_TAG_COLOR,
         source: str = "native",
         tag_type: str = "user",
-        external_id: Optional[str] = None,
-        description: Optional[str] = None,
+        external_id: str | None = None,
+        description: str | None = None,
         nsfw_override: int = 0,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Create a new tag.
 
         Args:
@@ -397,11 +398,11 @@ class TagService:
     def update_tag(
         self,
         tag_id: int,
-        name: Optional[str] = None,
-        color: Optional[str] = None,
-        description: Optional[str] = None,
-        score: Optional[int] = None,
-        nsfw_override: Optional[int] = None,
+        name: str | None = None,
+        color: str | None = None,
+        description: str | None = None,
+        score: int | None = None,
+        nsfw_override: int | None = None,
     ) -> None:
         """Update a tag's properties.
 
@@ -486,7 +487,7 @@ class TagService:
                         logger.debug(f"Suppressed re-import of tag '{tag_name}' from {tag_source}")
 
             # Invalidate cache entries that had this tag
-            for game_id, game_data in self._games_cache.items():
+            for game_data in self._games_cache.values():
                 game_data.tags = [
                     t for t in game_data.tags
                     if t.get("name") != tag_name
@@ -502,7 +503,7 @@ class TagService:
         finally:
             session.close()
 
-    def set_game_tags(self, game_id: str, tag_names: List[str]) -> None:
+    def set_game_tags(self, game_id: str, tag_names: list[str]) -> None:
         """Set all tags for a game (replaces existing tags).
 
         Args:
@@ -541,7 +542,7 @@ class TagService:
 
     # ── New methods for multi-source tag system ───────────────────────
 
-    def get_tags_by_source(self, source: str) -> List[Dict[str, Any]]:
+    def get_tags_by_source(self, source: str) -> list[dict[str, Any]]:
         """Get all tags from a specific source.
 
         Args:
@@ -565,7 +566,7 @@ class TagService:
         finally:
             session.close()
 
-    def get_tags_by_type(self, tag_type: str) -> List[Dict[str, Any]]:
+    def get_tags_by_type(self, tag_type: str) -> list[dict[str, Any]]:
         """Get all tags of a specific type.
 
         Args:
@@ -649,7 +650,7 @@ class TagService:
             session.commit()
 
             # Invalidate cache
-            for game_id, game_data in self._games_cache.items():
+            for game_data in self._games_cache.values():
                 tags = game_data.tags
                 had_absorb = any(t.get("name") == absorb_name for t in tags)
                 if had_absorb:
@@ -691,7 +692,7 @@ class TagService:
         finally:
             session.close()
 
-    def get_scored_tags(self, min_score: int = 1) -> List[Dict[str, Any]]:
+    def get_scored_tags(self, min_score: int = 1) -> list[dict[str, Any]]:
         """Get tags with score at or above a threshold.
 
         Args:
@@ -715,7 +716,7 @@ class TagService:
         finally:
             session.close()
 
-    def get_quick_access_tags(self, max_count: int = 5) -> List[Dict[str, Any]]:
+    def get_quick_access_tags(self, max_count: int = 5) -> list[dict[str, Any]]:
         """Get quick-access tags: scored > 0 first, then by frequency.
 
         Algorithm:
@@ -771,7 +772,7 @@ class TagService:
         finally:
             session.close()
 
-    def get_tag_usage_counts(self) -> Dict[int, int]:
+    def get_tag_usage_counts(self) -> dict[int, int]:
         """Get game counts per tag.
 
         Returns:
@@ -784,14 +785,14 @@ class TagService:
                 .group_by(GameTag.tag_id)
                 .all()
             )
-            return {tag_id: count for tag_id, count in rows}
+            return dict(rows)
         except Exception as e:
             logger.warning(f"Failed to get tag usage counts: {e}")
             return {}
         finally:
             session.close()
 
-    def export_tags(self) -> List[Dict[str, Any]]:
+    def export_tags(self) -> list[dict[str, Any]]:
         """Export all tags with their game assignments as JSON-serializable data.
 
         Each tag includes both ``game_ids`` (backward compat) and
@@ -842,7 +843,7 @@ class TagService:
         finally:
             session.close()
 
-    def import_tags(self, tag_data: List[Dict[str, Any]]) -> Dict[str, int]:
+    def import_tags(self, tag_data: list[dict[str, Any]]) -> dict[str, int]:
         """Import tags from exported data, creating or merging as needed.
 
         Uses multi-strategy game matching when ``game_mappings`` are present:
@@ -919,8 +920,8 @@ class TagService:
             session.close()
 
     def _resolve_game_from_mapping(
-        self, session, mapping: Dict[str, Any]
-    ) -> Optional[DbGame]:
+        self, session, mapping: dict[str, Any]
+    ) -> DbGame | None:
         """Resolve a game from an export mapping using multi-strategy matching.
 
         Strategy order (first match wins):
@@ -991,9 +992,31 @@ class TagService:
             logger.info(f"Created system tag: {name}")
         return tag
 
+    def sync_family_shared_tags_for_store(self, store_name: str) -> dict[str, int]:
+        """Sync the "Family Shared" system tag for the games of a store that just synced.
+
+        A game is family shared when any of its stores borrows it, so a
+        GOG sync leaves the tag on a game whose Steam copy is borrowed (lud-qyi8).
+        """
+        if not isinstance(store_name, str) or not store_name:
+            raise ValueError("store_name must be a non-empty string")
+        session = self.database.get_session()
+        try:
+            in_store = {
+                game_id for (game_id,) in
+                session.query(StoreGame.game_id).filter_by(store_name=store_name)
+            }
+            borrowed = {
+                game_id for (game_id,) in
+                session.query(StoreGame.game_id).filter(StoreGame.family_shared == 1)
+            }
+        finally:
+            session.close()
+        return self.sync_family_shared_tags(in_store & borrowed, in_store)
+
     def sync_family_shared_tags(
         self, family_game_ids: set, all_game_ids: set
-    ) -> Dict[str, int]:
+    ) -> dict[str, int]:
         """Sync the "Family Shared" system tag to match family sharing state.
 
         Assigns the tag to games in family_game_ids and removes it from
@@ -1058,9 +1081,9 @@ class TagService:
     # ── Metadata plugin tag sync ─────────────────────────────────────
 
     def _apply_metadata_tag_sync(
-        self, source: str, mode: str, entries: List[Dict],
-        removals: Optional[List[Dict]] = None,
-    ) -> Dict[str, int]:
+        self, source: str, mode: str, entries: list[dict],
+        removals: list[dict] | None = None,
+    ) -> dict[str, int]:
         """Apply tags/favourites from a metadata plugin (e.g. Heroic, Lutris).
 
         Two-step game resolution per entry:
@@ -1113,7 +1136,7 @@ class TagService:
                     if isinstance(sup_entry, dict):
                         suppressed.add((sup_entry.get("name", ""), sup_entry.get("source", "")))
 
-            tag_cache: Dict[str, UserTag] = {}
+            tag_cache: dict[str, UserTag] = {}
             for tag_name in all_tag_names:
                 # Check re-import suppression
                 if (tag_name, source) in suppressed:
@@ -1259,7 +1282,7 @@ class TagService:
             session.close()
 
     def _resolve_game_for_entry(
-        self, session, entry: Dict[str, Any]
+        self, session, entry: dict[str, Any]
     ) -> Optional["DbGame"]:
         """Resolve a game from a sync entry via store+app_id or title.
 

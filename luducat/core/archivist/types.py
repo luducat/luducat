@@ -6,7 +6,7 @@ from __future__ import annotations
 import enum
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any
 
 
 class ArchiveType(enum.Enum):
@@ -33,13 +33,13 @@ class ArchiveEntry:
     downloaded_at: datetime
 
     # Optional fields
-    store_name: Optional[str] = None
-    store_app_id: Optional[str] = None
-    version: Optional[str] = None
-    original_download_url: Optional[str] = None
-    remote_timestamp: Optional[datetime] = None
-    verified_at: Optional[datetime] = None
-    metadata: Optional[dict[str, Any]] = None
+    store_name: str | None = None
+    store_app_id: str | None = None
+    version: str | None = None
+    original_download_url: str | None = None
+    remote_timestamp: datetime | None = None
+    verified_at: datetime | None = None
+    metadata: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -58,12 +58,12 @@ class ArchiveRequest:
     filename: str
 
     # Optional
-    expected_size: Optional[int] = None
-    checksum_sha256: Optional[str] = None
-    version: Optional[str] = None
-    cookies: Optional[dict[str, str]] = None
-    headers: Optional[dict[str, str]] = None
-    metadata: Optional[dict[str, Any]] = None
+    expected_size: int | None = None
+    checksum_sha256: str | None = None
+    version: str | None = None
+    cookies: dict[str, str] | None = None
+    headers: dict[str, str] | None = None
+    metadata: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -98,6 +98,6 @@ class DownloadTarget:
     game_title: str
     store_name: str
     store_app_id: str
-    icon_url: Optional[str] = None
+    icon_url: str | None = None
     files: list[ArchiveRequest] = field(default_factory=list)
     skipped: list[dict[str, str]] = field(default_factory=list)

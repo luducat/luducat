@@ -16,7 +16,7 @@ import logging
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional
+from typing import Optional
 
 from sqlalchemy import (
     JSON,
@@ -30,7 +30,6 @@ from sqlalchemy import (
     create_engine,
     event,
 )
-from sqlalchemy.pool import NullPool
 from sqlalchemy.orm import (
     DeclarativeBase,
     Mapped,
@@ -40,6 +39,7 @@ from sqlalchemy.orm import (
     sessionmaker,
 )
 from sqlalchemy.orm.attributes import flag_modified
+from sqlalchemy.pool import NullPool
 
 from .config import get_data_dir
 from .constants import DEFAULT_TAG_COLOR
@@ -73,16 +73,16 @@ class Game(Base):
     added_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
 
     # Relationships
-    store_games: Mapped[List["StoreGame"]] = relationship(
+    store_games: Mapped[list["StoreGame"]] = relationship(
         "StoreGame", back_populates="game", cascade="all, delete-orphan"
     )
-    tags: Mapped[List["UserTag"]] = relationship(
+    tags: Mapped[list["UserTag"]] = relationship(
         "UserTag", secondary="game_tags", back_populates="games"
     )
     user_data: Mapped[Optional["UserGameData"]] = relationship(
         "UserGameData", back_populates="game", uselist=False, cascade="all, delete-orphan"
     )
-    play_sessions: Mapped[List["PlaySession"]] = relationship(
+    play_sessions: Mapped[list["PlaySession"]] = relationship(
         "PlaySession", back_populates="game", cascade="all, delete-orphan"
     )
 
@@ -114,7 +114,7 @@ class StoreGame(Base):
     # Family sharing status (0=owned, 1=borrowed via family sharing)
     family_shared: Mapped[int] = mapped_column(Integer, nullable=False, default=0, index=True)
     # Comma-separated SteamIDs of family members who own this game (for borrowed games)
-    family_shared_owner: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    family_shared_owner: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
     # Steam privacy status (0=normal, 1=marked private on user's Steam profile)
     is_private_app: Mapped[int] = mapped_column(Integer, nullable=False, default=0, index=True)
@@ -123,11 +123,11 @@ class StoreGame(Base):
 
     # Installation status (synced from store plugins)
     is_installed: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
-    install_path: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    install_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
     # Cached metadata (from plugin, may be stale)
-    metadata_json: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
-    metadata_fetched: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    metadata_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    metadata_fetched: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     # Relationship
     game: Mapped["Game"] = relationship("Game", back_populates="store_games")
@@ -166,14 +166,14 @@ class UserTag(Base):
     )  # Hex color
     source: Mapped[str] = mapped_column(String(50), nullable=False, default="native")
     tag_type: Mapped[str] = mapped_column(String(20), nullable=False, default="user")
-    external_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
-    description: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    external_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    description: Mapped[str | None] = mapped_column(String(500), nullable=True)
     score: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     nsfw_override: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
 
     # Relationship
-    games: Mapped[List["Game"]] = relationship(
+    games: Mapped[list["Game"]] = relationship(
         "Game", secondary="game_tags", back_populates="tags"
     )
 
@@ -202,7 +202,7 @@ class GameTag(Base):
         Integer, ForeignKey("user_tags.id", ondelete="CASCADE"), primary_key=True
     )
     assigned_by: Mapped[str] = mapped_column(String(50), nullable=False, default="native")
-    assigned_at: Mapped[Optional[datetime]] = mapped_column(
+    assigned_at: Mapped[datetime | None] = mapped_column(
         DateTime, nullable=True, default=utc_now
     )
 
@@ -220,12 +220,12 @@ class UserGameData(Base):
     )
     is_favorite: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     is_hidden: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
-    custom_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    last_launched: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    custom_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_launched: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     launch_count: Mapped[int] = mapped_column(Integer, default=0)
     playtime_minutes: Mapped[int] = mapped_column(Integer, default=0)
     nsfw_override: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    launch_config: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    launch_config: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # Relationship
     game: Mapped["Game"] = relationship("Game", back_populates="user_data")
@@ -253,9 +253,9 @@ class PlaySession(Base):
         String(36), ForeignKey("games.id", ondelete="CASCADE"), nullable=False, index=True
     )
     store_name: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
-    start_time: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    end_time: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    duration_minutes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    start_time: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    end_time: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    duration_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     source: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
 
@@ -280,16 +280,16 @@ class Collection(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     type: Mapped[str] = mapped_column(String(20), nullable=False)  # "dynamic" or "static"
-    color: Mapped[Optional[str]] = mapped_column(String(7), nullable=True)  # hex color
-    filter_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # dynamic only
+    color: Mapped[str | None] = mapped_column(String(7), nullable=True)
+    filter_json: Mapped[str | None] = mapped_column(Text, nullable=True)  # dynamic only
     position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     is_hidden: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
 
     # Relationship (static collections only)
-    collection_games: Mapped[List["CollectionGame"]] = relationship(
+    collection_games: Mapped[list["CollectionGame"]] = relationship(
         "CollectionGame", back_populates="collection", cascade="all, delete-orphan"
     )
 
@@ -348,7 +348,7 @@ class Database:
             # Use session...
     """
 
-    def __init__(self, db_path: Optional[Path] = None):
+    def __init__(self, db_path: Path | None = None):
         """Initialize database connection
 
         Args:
@@ -562,7 +562,7 @@ def normalize_title(title: str) -> str:
     return normalized
 
 
-def _extract_parent_title(normalized: str) -> Optional[str]:
+def _extract_parent_title(normalized: str) -> str | None:
     """Extract parent title before the first subtitle separator.
 
     Used for secondary dedup matching: "elder scrolls 5 skyrim" → "elder scrolls 5"
@@ -615,11 +615,11 @@ def find_or_create_game(
     store_name: str,
     store_app_id: str,
     launch_url: str,
-    metadata: Optional[dict] = None,
-    family_shared: int = 0,
-    family_shared_owner: Optional[str] = None,
-    is_private_app: int = 0,
-    is_delisted: int = 0,
+    metadata: dict | None = None,
+    family_shared: int | None = None,
+    family_shared_owner: str | None = None,
+    is_private_app: int | None = None,
+    is_delisted: int | None = None,
 ) -> Game:
     """Find existing game or create new one
 
@@ -635,6 +635,11 @@ def find_or_create_game(
         metadata: Optional metadata dict to cache
         family_shared: Family sharing status (0=owned, 1=borrowed)
         family_shared_owner: SteamID of owner (for borrowed games)
+        is_private_app: 1 = marked private on the store profile
+        is_delisted: 1 = no longer in the store's public catalog
+
+    The three flags may be None, "not stated": an existing entry then
+    keeps its value, a new one starts at 0.
 
     Returns:
         Game object (existing or newly created)
@@ -660,11 +665,14 @@ def find_or_create_game(
             existing_store_game.metadata_json = existing_meta
             flag_modified(existing_store_game, "metadata_json")
             existing_store_game.metadata_fetched = utc_now()
-        # Update family_shared and steam status flags
-        existing_store_game.family_shared = family_shared
-        existing_store_game.family_shared_owner = family_shared_owner
-        existing_store_game.is_private_app = is_private_app
-        existing_store_game.is_delisted = is_delisted
+        # A save that does not state a flag must not reset it (lud-8tku)
+        if family_shared is not None:
+            existing_store_game.family_shared = family_shared
+            existing_store_game.family_shared_owner = family_shared_owner
+        if is_private_app is not None:
+            existing_store_game.is_private_app = is_private_app
+        if is_delisted is not None:
+            existing_store_game.is_delisted = is_delisted
         return existing_store_game.game
 
     # Try to find game by normalized title
@@ -722,10 +730,10 @@ def find_or_create_game(
         store_name=store_name,
         store_app_id=store_app_id,
         launch_url=launch_url,
-        family_shared=family_shared,
+        family_shared=family_shared or 0,
         family_shared_owner=family_shared_owner,
-        is_private_app=is_private_app,
-        is_delisted=is_delisted,
+        is_private_app=is_private_app or 0,
+        is_delisted=is_delisted or 0,
         metadata_json=metadata,
         metadata_fetched=utc_now() if metadata else None,
     )

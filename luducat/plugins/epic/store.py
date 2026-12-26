@@ -19,9 +19,10 @@ Architecture:
 
 import asyncio
 import logging
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any
 
 from luducat.plugins.base import AbstractGameStore, Game, Lookup, PluginError
 from luducat.plugins.sdk.datetime import utc_now
@@ -62,12 +63,12 @@ class EpicStore(AbstractGameStore):
         """
         super().__init__(config_dir, cache_dir, data_dir)
 
-        self._session: Optional[EpicSession] = None
-        self._api: Optional[EpicAPI] = None
+        self._session: EpicSession | None = None
+        self._api: EpicAPI | None = None
 
         # Database (lazy initialization)
-        self._db: Optional[EpicDatabase] = None
-        self._title_index: Optional[Dict[str, str]] = None
+        self._db: EpicDatabase | None = None
+        self._title_index: dict[str, str] | None = None
 
         logger.debug("EpicStore initialized: data_dir=%s", data_dir)
 
@@ -137,9 +138,9 @@ class EpicStore(AbstractGameStore):
             logger.error("Epic logout failed: %s", e)
             return False, str(e)
 
-    def get_account_identifier(self) -> Optional[str]:
-        """Return the Epic account name identifying the current account."""
-        return self._get_session().display_name
+    def get_account_identifier(self) -> str | None:
+        """Return the Epic account id (the display name can be changed)."""
+        return self._get_session().account_id
 
     def get_auth_status(self) -> tuple:
         """Get detailed authentication status for UI display.
@@ -157,7 +158,7 @@ class EpicStore(AbstractGameStore):
 
         return True, _("Connected as {account}").format(account=display_name)
 
-    def get_full_status(self, _force_refresh: bool = False) -> Dict[str, Any]:
+    def get_full_status(self, _force_refresh: bool = False) -> dict[str, Any]:
         """Get comprehensive status for plugin settings UI.
 
         Args:
@@ -179,9 +180,9 @@ class EpicStore(AbstractGameStore):
 
     async def fetch_user_games(
         self,
-        status_callback: Optional[Callable[[str], None]] = None,
-        cancel_check: Optional[Callable[[], bool]] = None,
-    ) -> List[str]:
+        status_callback: Callable[[str], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> list[str]:
         """Owned app names (see _fetch_user_games), remembered as the owned set;
         a failed fetch leaves nothing behind."""
         self._synced_app_names = None
@@ -210,9 +211,9 @@ class EpicStore(AbstractGameStore):
 
     async def _fetch_user_games(
         self,
-        status_callback: Optional[Callable[[str], None]] = None,
-        cancel_check: Optional[Callable[[], bool]] = None,
-    ) -> List[str]:
+        status_callback: Callable[[str], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> list[str]:
         """Fetch list of game IDs owned by user.
 
         Uses Epic's game assets endpoint (one HTTP call for entire library),
@@ -231,7 +232,7 @@ class EpicStore(AbstractGameStore):
             error_msg = "Not authenticated with Epic Games. Please authenticate first."
             logger.warning(error_msg)
             if status_callback:
-                status_callback("Error: %s" % error_msg)
+                status_callback(f"Error: {error_msg}")
             raise PluginError(error_msg)
 
         # Ensure valid token (auto-refresh if needed)
@@ -247,7 +248,7 @@ class EpicStore(AbstractGameStore):
                 )
             logger.error(error_msg)
             if status_callback:
-                status_callback("Error: %s" % error_msg)
+                status_callback(f"Error: {error_msg}")
             raise PluginError(error_msg) from e
 
         if status_callback:
@@ -269,7 +270,7 @@ class EpicStore(AbstractGameStore):
                 )
             logger.error(error_msg)
             if status_callback:
-                status_callback("Error: %s" % error_msg)
+                status_callback(f"Error: {error_msg}")
             raise PluginError(error_msg) from e
 
         # Mac assets for platform detection
@@ -281,7 +282,7 @@ class EpicStore(AbstractGameStore):
             mac_assets = []
 
         # Build merged asset info: app_name → {asset, platforms}
-        asset_map: Dict[str, Dict[str, Any]] = {}
+        asset_map: dict[str, dict[str, Any]] = {}
         for asset in win_assets:
             app_name = asset.get("appName")
             if not app_name:
@@ -336,7 +337,7 @@ class EpicStore(AbstractGameStore):
         if new_app_names:
             if status_callback:
                 status_callback(
-                    "Fetching metadata for %d new games..." % len(new_app_names)
+                    f"Fetching metadata for {len(new_app_names)} new games..."
                 )
 
             batch_size = 20
@@ -369,11 +370,11 @@ class EpicStore(AbstractGameStore):
         if status_callback:
             if new_count > 0:
                 status_callback(
-                    "Found %d Epic games (%d new)" % (len(app_names), new_count)
+                    f"Found {len(app_names)} Epic games ({new_count} new)"
                 )
             else:
                 status_callback(
-                    "Found %d Epic games (0 new)" % len(app_names)
+                    f"Found {len(app_names)} Epic games (0 new)"
                 )
 
         logger.info(
@@ -386,9 +387,9 @@ class EpicStore(AbstractGameStore):
         self,
         api: EpicAPI,
         access_token: str,
-        app_names: List[str],
-        asset_map: Dict[str, Dict[str, Any]],
-    ) -> Dict[str, Dict[str, Any]]:
+        app_names: list[str],
+        asset_map: dict[str, dict[str, Any]],
+    ) -> dict[str, dict[str, Any]]:
         """Fetch catalog metadata for a batch of games in parallel.
 
         Args:
@@ -400,7 +401,7 @@ class EpicStore(AbstractGameStore):
         Returns:
             Dict mapping app_name → catalog metadata dict
         """
-        results: Dict[str, Dict[str, Any]] = {}
+        results: dict[str, dict[str, Any]] = {}
 
         def fetch_one(app_name: str) -> tuple:
             asset = asset_map[app_name]["asset"]
@@ -430,9 +431,9 @@ class EpicStore(AbstractGameStore):
 
     async def fetch_game_metadata(
         self,
-        app_ids: List[str],
+        app_ids: list[str],
         download_images: bool = False,
-    ) -> List[Game]:
+    ) -> list[Game]:
         """Fetch detailed metadata for given app IDs.
 
         Reads from catalog.db (populated by fetch_user_games). If metadata
@@ -497,7 +498,7 @@ class EpicStore(AbstractGameStore):
             return f"https://store.epicgames.com/en-US/p/{slug}"
         return f"https://store.epicgames.com/en-US/browse?q={app_id}"
 
-    def get_game_metadata(self, app_id: str) -> Optional[Dict[str, Any]]:
+    def get_game_metadata(self, app_id: str) -> dict[str, Any] | None:
         """Get metadata for a single game from plugin's database."""
         db = self._get_db()
         game = db.get_game(app_id)
@@ -513,7 +514,7 @@ class EpicStore(AbstractGameStore):
 
         # Build per-platform release_date dict
         release_date_str = game.release_date or ""
-        release_dates_dict: Dict[str, str] = {}
+        release_dates_dict: dict[str, str] = {}
         if release_date_str:
             from luducat.plugins.sdk.datetime import parse_release_date
             parsed = parse_release_date(release_date_str)
@@ -606,14 +607,14 @@ class EpicStore(AbstractGameStore):
         db_game.enriched_at = utc_now()
         db.commit()
 
-    def _find_game_by_title(self, normalized_title: str) -> Optional[Dict[str, Any]]:
+    def _find_game_by_title(self, normalized_title: str) -> dict[str, Any] | None:
         """Search Epic catalog by normalized title."""
         app_name = self._find_app_name_by_title(normalized_title)
         if app_name:
             return self.get_game_metadata(app_name)
         return None
 
-    def _find_app_name_by_title(self, normalized_title: str) -> Optional[str]:
+    def _find_app_name_by_title(self, normalized_title: str) -> str | None:
         """Find an Epic app_name by normalized title using lazy index."""
         if self._title_index is None:
             self._build_title_index()
@@ -634,8 +635,8 @@ class EpicStore(AbstractGameStore):
         )
 
     def get_games_metadata_bulk(
-        self, app_ids: List[str]
-    ) -> Dict[str, Dict[str, Any]]:
+        self, app_ids: list[str]
+    ) -> dict[str, dict[str, Any]]:
         """Get metadata for multiple games efficiently."""
         db = self._get_db()
         raw_metadata = db.get_games_metadata_bulk(app_ids)
@@ -662,13 +663,13 @@ class EpicStore(AbstractGameStore):
         game = db.get_game(app_id)
         return game.description if game and game.description else ""
 
-    def get_screenshots_for_app(self, app_id: str) -> List[str]:
+    def get_screenshots_for_app(self, app_id: str) -> list[str]:
         """Get screenshot URLs for a single app."""
         db = self._get_db()
         game = db.get_game(app_id)
         return game.screenshots if game else []
 
-    def get_all_screenshot_urls(self) -> Dict[str, List[str]]:
+    def get_all_screenshot_urls(self) -> dict[str, list[str]]:
         """Get screenshot URLs for all games.
 
         Returns:
@@ -687,7 +688,7 @@ class EpicStore(AbstractGameStore):
 
         return result
 
-    def refresh_game_description(self, app_id: str) -> Optional[str]:
+    def refresh_game_description(self, app_id: str) -> str | None:
         """Refresh game description from Epic catalog API.
 
         Args:
@@ -730,8 +731,8 @@ class EpicStore(AbstractGameStore):
             return None
 
     def repair_library_assets(
-        self, progress_callback: Optional[Callable[[str, int, int], None]] = None
-    ) -> Dict[str, int]:
+        self, progress_callback: Callable[[str, int, int], None] | None = None
+    ) -> dict[str, int]:
         """Repair and enrich metadata for games with incomplete data.
 
         Uses the Epic catalog REST API + GraphQL to fetch full metadata.
@@ -852,7 +853,7 @@ class EpicStore(AbstractGameStore):
         logger.info("Epic Games plugin disabled")
         self.close()
 
-    def get_install_sync_data(self) -> Optional[Dict[str, Any]]:
+    def get_install_sync_data(self) -> dict[str, Any] | None:
         """Return installation status for Epic games.
 
         Reads native Epic Games Launcher manifests (Windows/macOS).
@@ -875,7 +876,7 @@ class EpicStore(AbstractGameStore):
             return result
         return None
 
-    def _read_native_epic_manifests(self) -> Optional[Dict[str, Dict[str, Any]]]:
+    def _read_native_epic_manifests(self) -> dict[str, dict[str, Any]] | None:
         """Read native Epic Games Launcher install manifests.
 
         Windows: C:\\ProgramData\\Epic\\EpicGamesLauncher\\Data\\Manifests\\
@@ -935,7 +936,7 @@ class EpicStore(AbstractGameStore):
             )
         return result
 
-    def on_sync_complete(self, progress_callback=None) -> Dict[str, Any]:
+    def on_sync_complete(self, progress_callback=None) -> dict[str, Any]:
         """Called after sync completes for this store."""
         return {}
 
@@ -977,7 +978,7 @@ class EpicStore(AbstractGameStore):
             self._api = EpicAPI(http_client=self.http)
         return self._api
 
-    def _db_game_to_plugin_game(self, db_game: EpicGame) -> Optional[Game]:
+    def _db_game_to_plugin_game(self, db_game: EpicGame) -> Game | None:
         """Convert EpicGame DB model to plugin Game dataclass.
 
         Args:
@@ -1013,8 +1014,8 @@ class EpicStore(AbstractGameStore):
     def _apply_enrichment(
         self,
         db_game: EpicGame,
-        enriched: Dict[str, Any],
-        api: Optional[EpicAPI] = None,
+        enriched: dict[str, Any],
+        api: EpicAPI | None = None,
     ) -> None:
         """Apply enriched metadata from Epic catalog API to EpicGame.
 
@@ -1289,9 +1290,9 @@ class EpicStore(AbstractGameStore):
     def _to_db_game(
         self,
         app_name: str,
-        metadata: Dict[str, Any],
-        asset_info: Dict[str, Any],
-    ) -> Optional[EpicGame]:
+        metadata: dict[str, Any],
+        asset_info: dict[str, Any],
+    ) -> EpicGame | None:
         """Convert Epic API response to database model.
 
         Args:

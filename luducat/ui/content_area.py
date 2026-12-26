@@ -60,7 +60,7 @@ class ContentArea(QWidget):
     view_cover_requested = Signal(str)  # game_id
     platform_changed = Signal(str, str)  # game_id, platform_id
     notes_changed = Signal(str, str)  # game_id, notes_text
-    settings_changed = Signal(str, dict)  # game_id, launch_config_dict
+    settings_changed = Signal(str, dict, list)  # game_id, keys set, keys removed
     context_menu_requested = Signal(object, object)  # game_data, global_pos
     filter_developer_requested = Signal(list)   # [developer_name]
     filter_publisher_requested = Signal(list)   # [publisher_name]

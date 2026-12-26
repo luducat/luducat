@@ -10,10 +10,11 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional, TYPE_CHECKING
+from typing import TYPE_CHECKING
 
 from sqlalchemy import text
 
+from luducat.core.archivist.build_cache import invalidate_local
 from luducat.core.archivist.types import ArchiveEntry, ArchiveType
 from luducat.core.json_compat import json
 
@@ -23,12 +24,12 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _dt_to_str(dt: Optional[datetime]) -> Optional[str]:
+def _dt_to_str(dt: datetime | None) -> str | None:
     """Serialize datetime to ISO string for SQLite (avoids deprecated adapter)."""
     return dt.isoformat() if dt else None
 
 
-def _str_to_dt(s) -> Optional[datetime]:
+def _str_to_dt(s) -> datetime | None:
     """Parse ISO datetime string back to datetime object."""
     if s is None:
         return None
@@ -48,10 +49,10 @@ class ArchivistManager:
 
     def __init__(
         self,
-        engine: "Engine",
+        engine: Engine,
         base_path: Path,
         organization: str = "store-slug",
-        custom_layout: Optional[str] = None,
+        custom_layout: str | None = None,
     ) -> None:
         from luducat.core.archivist.volume import VolumeManager
 
@@ -107,9 +108,11 @@ class ArchivistManager:
                     for entry in entries
                 ],
             )
+            invalidate_local(
+                conn, {(e.store_name, e.store_app_id) for e in entries})
             conn.commit()
 
-    def get_entry(self, entry_id: str) -> Optional[ArchiveEntry]:
+    def get_entry(self, entry_id: str) -> ArchiveEntry | None:
         """Fetch a single archive entry by ID."""
         with self._engine.connect() as conn:
             row = conn.execute(
@@ -124,7 +127,7 @@ class ArchivistManager:
     def get_entries_by_store(
         self,
         store_name: str,
-        store_app_id: Optional[str] = None,
+        store_app_id: str | None = None,
     ) -> list[ArchiveEntry]:
         """Fetch archive entries for a store, optionally filtered by app ID."""
         with self._engine.connect() as conn:
@@ -150,10 +153,17 @@ class ArchivistManager:
     def remove_entry(self, entry_id: str) -> bool:
         """Remove an archive entry. Returns True if a row was deleted."""
         with self._engine.connect() as conn:
+            owner = conn.execute(
+                text("SELECT store_name, store_app_id FROM archives "
+                     "WHERE id = :id"),
+                {"id": entry_id},
+            ).first()
             result = conn.execute(
                 text("DELETE FROM archives WHERE id = :id"),
                 {"id": entry_id},
             )
+            if result.rowcount > 0 and owner is not None:
+                invalidate_local(conn, {(owner[0], owner[1])})
             conn.commit()
             return result.rowcount > 0
 
@@ -166,7 +176,7 @@ class ArchivistManager:
             )
             conn.commit()
 
-    def count(self, store_name: Optional[str] = None) -> int:
+    def count(self, store_name: str | None = None) -> int:
         """Count archive entries, optionally filtered by store."""
         with self._engine.connect() as conn:
             if store_name:

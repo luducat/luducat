@@ -11,9 +11,10 @@ Provides QThread-based workers for:
 
 import asyncio
 import logging
-from typing import Any, Callable, Dict, List, Optional
+from collections.abc import Callable
+from typing import Any
 
-from PySide6.QtCore import QThread, Signal, QObject
+from PySide6.QtCore import QObject, QThread, Signal
 
 from luducat.plugins.base import AuthenticationError
 
@@ -36,7 +37,7 @@ class DataLoaderWorker(QThread):
     def __init__(
         self,
         load_func: Callable,
-        parent: Optional[QObject] = None,
+        parent: QObject | None = None,
     ):
         """Initialize data loader worker
 
@@ -79,7 +80,7 @@ class AsyncWorker(QThread):
         self,
         coro_func: Callable,
         *args,
-        parent: Optional[QObject] = None,
+        parent: QObject | None = None,
         **kwargs
     ):
         """Initialize async worker
@@ -157,7 +158,7 @@ class SyncWorker(QThread):
         game_service,
         queue,
         full_resync: bool = False,
-        parent: Optional[QObject] = None,
+        parent: QObject | None = None,
     ):
         """Initialize sync worker.
 
@@ -171,9 +172,9 @@ class SyncWorker(QThread):
         self._game_service = game_service
         self._queue = queue
         self._full_resync = full_resync
-        self._stats: Dict[str, Any] = {}
+        self._stats: dict[str, Any] = {}
         # Track cumulative progress across metadata batches per store
-        self._store_metadata_progress: Dict[str, Dict[str, int]] = {}
+        self._store_metadata_progress: dict[str, dict[str, int]] = {}
         self._sync_warnings: list[tuple[str, str]] = []  # (title, message)
 
     @property
@@ -254,8 +255,9 @@ class SyncWorker(QThread):
                     loop.run_until_complete(
                         asyncio.gather(*pending, return_exceptions=True)
                     )
-            except Exception:
-                pass
+            except Exception as e:
+                # The sync's outcome is already decided; only the leftovers failed
+                logger.debug("Pending sync tasks could not be cancelled: %s", e)
             loop.close()
 
         if self._queue.is_cancelled:
@@ -720,29 +722,7 @@ class SyncWorker(QThread):
     def _apply_family_shared_tag_sync(self, store_name: str) -> None:
         """Sync the 'Family Shared' system tag after store sync."""
         try:
-            from ..core.database import StoreGame, Game as DbGame
-            session = self._game_service.database.get_session()
-            try:
-                # Find all games with at least one family_shared StoreGame
-                family_game_ids = set()
-                all_game_ids = set()
-
-                # Get all games for this store
-                store_games = session.query(StoreGame).filter_by(
-                    store_name=store_name
-                ).all()
-
-                for sg in store_games:
-                    all_game_ids.add(sg.game_id)
-                    if sg.family_shared:
-                        family_game_ids.add(sg.game_id)
-
-                if family_game_ids or all_game_ids:
-                    self._game_service._tags.sync_family_shared_tags(
-                        family_game_ids, all_game_ids
-                    )
-            finally:
-                session.close()
+            self._game_service._tags.sync_family_shared_tags_for_store(store_name)
         except Exception as e:
             logger.warning(f"Family shared tag sync failed for {store_name}: {e}")
 

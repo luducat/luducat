@@ -268,7 +268,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "preferred_languages": ["all"],
         "download_patches": True,        # auto-select/queue patch files
         "show_build_numbers": False,     # review dialog: builds instead of versions
-        "build_cache_ttl_days": 7,       # update-check build cache TTL, min 1
+        "build_cache_ttl_days": 2,       # min 1
         "details_cache_ttl_days": 3.0,   # gameDetails response cache TTL, min 0.25 (6h)
     },
     "runtime_manager": {
@@ -776,6 +776,36 @@ class Config:
             f"v7 migration: centralized tag sync settings "
             f"(migrated: {', '.join(migrated) or 'none'})"
         )
+
+    def _migrate_to_v8(self) -> None:
+        """Migration to v8: build cache TTL default 7 -> 2 days (lud-8gn3).
+
+        A stored 7 is the untouched old default; any other value was
+        chosen and stays.
+        """
+        downloads = self._config.get("downloads", {})
+        if downloads.get("build_cache_ttl_days") == 7:
+            downloads["build_cache_ttl_days"] = 2
+            logger.info("v8 migration: build cache TTL 7 -> 2 days")
+        # Local builds cached before manifest writes voided them can
+        # predate a download; reset once at startup (build_cache)
+        self._config["_pending_build_cache_reset"] = True
+
+    def _migrate_to_v9(self) -> None:
+        """Migration to v9: forget the stored GOG and Epic account ids (lud-ufnt).
+
+        The old cookie and display name never equal the stable ids the
+        plugins return now, so the next sync would purge the store.
+        """
+        sync = self._config.get("sync")
+        ids = sync.get("last_account_ids") if isinstance(sync, dict) else None
+        if not isinstance(ids, dict):
+            return
+        # The GOG value is a login cookie: name the store, never the value
+        forgotten = [store for store in ("gog", "epic") if ids.pop(store, None) is not None]
+        if forgotten:
+            logger.info("v9 migration: forgot the stored account id of %s",
+                        ", ".join(forgotten))
 
     def _merge_defaults(self) -> None:
         """Merge missing default keys into config

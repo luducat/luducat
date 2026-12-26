@@ -77,6 +77,32 @@ _RULESET_TO_STANDARD: dict[str, str] = {
 }
 
 
+def virtual_store_settings_schema(ruleset) -> dict[str, dict[str, Any]]:
+    """The configure-dialog fields of a ruleset store, derived from its ruleset.
+
+    Labels are N_() anchors; the dialog translates them when it renders.
+    """
+    schema: dict[str, dict[str, Any]] = {}
+    auth_type = (ruleset.auth or {}).get("type", "none")
+    # bearer_redirect logs in through VirtualStore.get_config_actions(), no field.
+    if auth_type == "api_token":
+        schema["api_token"] = {
+            "type": "string",
+            "label": N_("API Token"),
+            "description": N_("Your API token for this store."),
+            "secret": True,  # nosec B105 - a schema flag
+        }
+    if ruleset.raw.get("downloads") is not None:
+        schema["enable_downloads"] = {
+            "type": "boolean",
+            "label": N_("Enable Downloads"),
+            "description": N_("Download installers and extras of your games with "
+                              "luducat's downloader."),
+            "default": False,
+        }
+    return schema
+
+
 def validate_metadata_fields(metadata: dict, plugin_name: str) -> None:
     """Warn if a plugin produces non-canonical field names.
 
@@ -953,7 +979,8 @@ class PluginManager:
 
             try:
                 content = py_file.read_text(encoding="utf-8")
-            except Exception:
+            except (OSError, UnicodeDecodeError) as e:
+                logger.debug("Import audit skips unreadable %s: %s", py_file, e)
                 continue
 
             rel_path = str(py_file.relative_to(plugin_dir))
@@ -1156,28 +1183,33 @@ class PluginManager:
             plugin_settings = self.config.get_plugin_settings(plugin_name)
             enabled = plugin_settings.get("enabled", True)
 
-            # Multi-store: engine spawns virtual store instances
+            # A multi-store engine has no UI of its own; its enabled flag must
+            # not hide its stores (the wizard wrote false for it before 0.8.7).
             if metadata.multi_store and hasattr(instance, 'get_store_instances'):
+                if not enabled:
+                    logger.info(
+                        "Multi-store engine %s is flagged disabled in config; "
+                        "ignored, its stores carry their own flags", plugin_name,
+                    )
                 loaded = LoadedPlugin(
                     metadata=metadata,
                     instance=instance,
-                    enabled=enabled,
+                    enabled=True,
                     trust_state=verification.trust_state if verification else None,
                     trust_tier=verification.trust_tier if verification else None,
                     fingerprint=verification.fingerprint if verification else None,
                 )
                 self._loaded[plugin_name] = loaded
 
-                if enabled:
-                    virtual_stores = instance.get_store_instances()
-                    for vs in virtual_stores:
-                        self._register_virtual_store(
-                            vs, metadata, verification, plugin_name,
-                        )
-                    logger.info(
-                        "Loaded multi-store engine: %s (%d virtual stores)",
-                        plugin_name, len(virtual_stores),
+                virtual_stores = instance.get_store_instances()
+                for vs in virtual_stores:
+                    self._register_virtual_store(
+                        vs, metadata, verification, plugin_name,
                     )
+                logger.info(
+                    "Loaded multi-store engine: %s (%d virtual stores)",
+                    plugin_name, len(virtual_stores),
+                )
 
                 return loaded
 
@@ -1284,22 +1316,8 @@ class PluginManager:
         PluginManager._badge_labels[vs_name] = ruleset.badge_label
         PluginManager._plugin_capabilities[vs_name] = dict(parent_metadata.capabilities)
 
-        # Build auth metadata and settings_schema from ruleset auth config
         vs_auth = dict(ruleset.auth) if ruleset.auth else {"type": "none"}
-        vs_settings_schema = {}
-        auth_type = vs_auth.get("type", "none")
-
-        if auth_type == "bearer_redirect":
-            # Login handled by VirtualStore.get_config_actions() (native dialog)
-            # No settings_schema needed — token stored via login flow
-            pass
-        elif auth_type == "api_token":
-            vs_settings_schema["api_token"] = {
-                "type": "string",
-                "label": "API Token",
-                "description": "Your API token for this store.",
-                "secret": True,
-            }
+        vs_settings_schema = virtual_store_settings_schema(ruleset)
 
         # Derive provides_fields from ruleset field declarations so
         # build_from_plugins() adds this store to FIELD_SOURCE_CAPABILITIES
@@ -1496,11 +1514,13 @@ class PluginManager:
         Returns:
             Dict of loaded plugins
         """
-        for name in list(self._discovered):
+        for name, metadata in list(self._discovered.items()):
             plugin_settings = self.config.get_plugin_settings(name)
             enabled = plugin_settings.get("enabled", True)
 
-            if enabled:
+            # A multi-store engine is loaded whatever its own flag says: its
+            # virtual stores carry the flags, and they only exist once it is loaded
+            if enabled or metadata.multi_store:
                 try:
                     self.load_plugin(name)
                 except PluginError as e:
@@ -1567,6 +1587,10 @@ class PluginManager:
 
         for name, loaded in self._loaded.items():
             if not loaded.enabled or not loaded.instance:
+                continue
+            # Hidden plugins are infrastructure (the store engine), never a
+            # store the wizard, the sync list or a settings page should offer
+            if loaded.metadata.hidden:
                 continue
 
             # Check if plugin implements this type

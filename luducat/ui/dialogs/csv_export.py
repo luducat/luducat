@@ -15,7 +15,7 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any
 
 from PySide6.QtCore import QSortFilterProxyModel, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QStandardItem, QStandardItemModel
@@ -39,6 +39,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from ..sync_widget import use_striped_bar
+
 logger = logging.getLogger(__name__)
 
 _COMPANY_PREFIX = re.compile(r'^Company:\s*', re.IGNORECASE)
@@ -49,7 +51,7 @@ _COMPANY_PREFIX = re.compile(r'^Company:\s*', re.IGNORECASE)
 # source: "list" = from _games_cache, "detail" = needs get_detail_fields()
 # header_label_func deferred via N_() so translations resolve at dialog open time
 
-_FIELD_DEFS: List[Tuple[str, str, str, bool]] = [
+_FIELD_DEFS: list[tuple[str, str, str, bool]] = [
     ("title",            N_("Title"),           "list",   False),
     ("stores",           N_("Stores"),          "list",   True),
     ("release_date",     N_("Release Date"),    "list",   False),
@@ -122,7 +124,7 @@ class CsvExportDialog(QDialog):
     def __init__(
         self,
         parent,
-        filtered_games: List[Dict[str, Any]],
+        filtered_games: list[dict[str, Any]],
         game_service,
         config,
     ):
@@ -131,8 +133,8 @@ class CsvExportDialog(QDialog):
         self._game_service = game_service
         self._config = config
 
-        self._selected_fields: List[str] = list(ALL_FIELD_KEYS)
-        self._split_fields: Set[str] = set(_DEFAULT_SPLIT_FIELDS)
+        self._selected_fields: list[str] = list(ALL_FIELD_KEYS)
+        self._split_fields: set[str] = set(_DEFAULT_SPLIT_FIELDS)
         self._sort_key: str = "title"
 
         # Load saved defaults
@@ -354,9 +356,9 @@ class CsvExportDialog(QDialog):
     def _search_checkbox_dialog(
         self,
         title: str,
-        items: List[Tuple[str, str]],
-        active: Set[str],
-    ) -> Optional[Set[str]]:
+        items: list[tuple[str, str]],
+        active: set[str],
+    ) -> set[str] | None:
         """Show a search+checkbox dialog with a single list, sorted by name."""
         dialog = QDialog(self)
         dialog.setWindowTitle(title)
@@ -368,7 +370,7 @@ class CsvExportDialog(QDialog):
 
         # Single list with checkboxes, sorted by display name
         source_model = QStandardItemModel()
-        key_map: Dict[str, str] = {}
+        key_map: dict[str, str] = {}
         sorted_items = sorted(items, key=lambda pair: pair[0].casefold())
         for display_text, key in sorted_items:
             item = QStandardItem(display_text)
@@ -407,7 +409,7 @@ class CsvExportDialog(QDialog):
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return None
 
-        result: Set[str] = set()
+        result: set[str] = set()
         for row_idx in range(source_model.rowCount()):
             src_item = source_model.item(row_idx)
             if src_item.checkState() == Qt.CheckState.Checked:
@@ -510,7 +512,7 @@ class CsvExportDialog(QDialog):
 
         # Check if any DETAIL fields are needed
         needs_detail = bool(_DETAIL_KEYS & set(self._selected_fields))
-        detail_data: Dict[str, Dict[str, Any]] = {}
+        detail_data: dict[str, dict[str, Any]] = {}
 
         if needs_detail:
             detail_data = self._load_detail_fields()
@@ -596,8 +598,8 @@ class CsvExportDialog(QDialog):
                                 if isinstance(meta_json, str) else meta_json
                             )
                             title = meta.get("title", "")
-                        except Exception:
-                            pass
+                        except Exception as e:
+                            logger.debug("Unreadable metadata for a game, no title: %s", e)
                     writer.writerow([store_name, app_id, title])
 
             count = len(delisted)
@@ -628,7 +630,7 @@ class CsvExportDialog(QDialog):
 
         self.accept()
 
-    def _load_detail_fields(self) -> Optional[Dict[str, Dict[str, Any]]]:
+    def _load_detail_fields(self) -> dict[str, dict[str, Any]] | None:
         """Load detail fields for all filtered games with progress dialog."""
         games = self._filtered_games
         total = len(games)
@@ -636,11 +638,12 @@ class CsvExportDialog(QDialog):
         progress = QProgressDialog(
             _("Loading detail fields..."), _("Cancel"), 0, total, self
         )
+        use_striped_bar(progress)
         progress.setWindowTitle(_("Export"))
         progress.setWindowModality(Qt.WindowModality.WindowModal)
         progress.setMinimumDuration(500)
 
-        detail_data: Dict[str, Dict[str, Any]] = {}
+        detail_data: dict[str, dict[str, Any]] = {}
 
         for idx, game in enumerate(games):
             if progress.wasCanceled():
@@ -660,7 +663,7 @@ class CsvExportDialog(QDialog):
     def _write_csv(
         self,
         output_path: Path,
-        detail_data: Dict[str, Dict[str, Any]],
+        detail_data: dict[str, dict[str, Any]],
     ) -> None:
         """Write the CSV file."""
         games = list(self._filtered_games)
@@ -675,9 +678,9 @@ class CsvExportDialog(QDialog):
 
     def _sort_games(
         self,
-        games: List[Dict],
-        detail_data: Dict[str, Dict[str, Any]],
-    ) -> List[Dict]:
+        games: list[dict],
+        detail_data: dict[str, dict[str, Any]],
+    ) -> list[dict]:
         """Sort games by the selected sort key.
 
         For list fields, entries are sorted alphabetically and the first
@@ -706,14 +709,14 @@ class CsvExportDialog(QDialog):
 
     def _build_columns(
         self,
-        games: List[Dict],
-        detail_data: Dict[str, Dict[str, Any]],
-    ) -> Tuple[List[str], Any]:
+        games: list[dict],
+        detail_data: dict[str, dict[str, Any]],
+    ) -> tuple[list[str], Any]:
         """Build header list and row-builder function."""
         split_fields = self._split_fields
 
         # Pre-compute max split counts for list-type split fields
-        max_counts: Dict[str, int] = {}
+        max_counts: dict[str, int] = {}
         for key in split_fields:
             if key in _LIST_SPLIT_KEYS:
                 max_count = 0
@@ -722,8 +725,8 @@ class CsvExportDialog(QDialog):
                     max_count = max(max_count, len(items))
                 max_counts[key] = max(max_count, 1)
 
-        headers: List[str] = []
-        column_specs: List[Tuple[str, str, int]] = []
+        headers: list[str] = []
+        column_specs: list[tuple[str, str, int]] = []
 
         for key in self._selected_fields:
             label = _header_label(key)
@@ -742,7 +745,7 @@ class CsvExportDialog(QDialog):
                 headers.append(label)
                 column_specs.append((key, "single", 0))
 
-        def row_builder(game: Dict) -> List[str]:
+        def row_builder(game: dict) -> list[str]:
             row = []
             for col_key, mode, idx in column_specs:
                 if mode == "single":
@@ -762,10 +765,10 @@ class CsvExportDialog(QDialog):
 
     def _get_list_items(
         self,
-        game: Dict,
+        game: dict,
         key: str,
-        detail_data: Dict[str, Dict[str, Any]],
-    ) -> List[str]:
+        detail_data: dict[str, dict[str, Any]],
+    ) -> list[str]:
         """Get sorted list items for a field."""
         val = self._get_raw_value(game, key, detail_data)
 
@@ -785,9 +788,9 @@ class CsvExportDialog(QDialog):
 
     def _format_field(
         self,
-        game: Dict,
+        game: dict,
         key: str,
-        detail_data: Dict[str, Dict[str, Any]],
+        detail_data: dict[str, dict[str, Any]],
     ) -> str:
         """Format a single field value for CSV output."""
         val = self._get_raw_value(game, key, detail_data)
@@ -832,9 +835,9 @@ class CsvExportDialog(QDialog):
 
     def _get_raw_value(
         self,
-        game: Dict,
+        game: dict,
         key: str,
-        detail_data: Dict[str, Dict[str, Any]],
+        detail_data: dict[str, dict[str, Any]],
     ) -> Any:
         """Get raw value from game dict or detail data."""
         game_id = game.get("id", "")
@@ -868,7 +871,7 @@ class CsvExportDialog(QDialog):
             return val.isoformat()
         return str(val) if val else ""
 
-    def _format_date_part(self, game: Dict, key: str) -> str:
+    def _format_date_part(self, game: dict, key: str) -> str:
         val = game.get(key)
         if not val:
             return ""
@@ -877,7 +880,7 @@ class CsvExportDialog(QDialog):
             return s.split("T")[0]
         return s.split(" ")[0] if " " in s else s
 
-    def _format_time_part(self, game: Dict, key: str) -> str:
+    def _format_time_part(self, game: dict, key: str) -> str:
         val = game.get(key)
         if not val:
             return ""
@@ -889,7 +892,7 @@ class CsvExportDialog(QDialog):
         return ""
 
     @staticmethod
-    def _extract_tag_names(val) -> List[str]:
+    def _extract_tag_names(val) -> list[str]:
         if not isinstance(val, list):
             return []
         names = []

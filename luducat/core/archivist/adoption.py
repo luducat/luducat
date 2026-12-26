@@ -24,10 +24,11 @@ import logging
 import os
 import re
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PurePosixPath
-from typing import Callable, Optional, TYPE_CHECKING
+from typing import TYPE_CHECKING
 
 from luducat.core.archivist.audit import (
     _EXT_PLATFORM,
@@ -70,13 +71,13 @@ class ParsedInstaller:
     """Identity parsed out of a GOG installer or patch filename."""
 
     slug_hint: str
-    version: Optional[str]
-    build_id: Optional[str]
+    version: str | None
+    build_id: str | None
     platform: str             # windows | linux | mac
     kind: str                 # installer | patch
 
 
-def parse_gog_filename(filename: str) -> Optional[ParsedInstaller]:
+def parse_gog_filename(filename: str) -> ParsedInstaller | None:
     """Parse a GOG installer/patch filename into its identity parts.
 
     Returns None for anything that is not an installer-shaped file
@@ -124,8 +125,8 @@ def parse_gog_filename(filename: str) -> Optional[ParsedInstaller]:
 
 def resolve_slug_progressive(
     slug: str,
-    resolve: Callable[[str], Optional[str]],
-) -> Optional[str]:
+    resolve: Callable[[str], str | None],
+) -> str | None:
     """Resolve a slug to a store app id, stripping trailing segments.
 
     GOG derivative slugs (DLC folders, soundtrack pages) append suffixes
@@ -134,7 +135,7 @@ def resolve_slug_progressive(
     form is also tried with GOG's "_game" collision suffix (a directory
     named x4_foundations belongs to today's slug x4_foundations_game).
     """
-    def _try(candidate: str) -> Optional[str]:
+    def _try(candidate: str) -> str | None:
         app_id = resolve(candidate)
         if app_id:
             return app_id
@@ -166,8 +167,8 @@ class AdoptionCandidate:
     slug: str
     store_app_id: str
     archive_type: ArchiveType
-    version: Optional[str]
-    build_id: Optional[str]
+    version: str | None
+    build_id: str | None
     size_bytes: int
     mtime: datetime
 
@@ -197,9 +198,9 @@ class AdoptionScanner:
 
     def __init__(
         self,
-        manager: "ArchivistManager",
+        manager: ArchivistManager,
         store_name: str,
-        resolve_slug: Callable[[str], Optional[str]],
+        resolve_slug: Callable[[str], str | None],
     ) -> None:
         if not store_name:
             raise ValueError("store_name must not be empty")
@@ -213,7 +214,7 @@ class AdoptionScanner:
 
     # -- layout inversion ---------------------------------------------------
 
-    def _layout_spec(self) -> Optional[list[re.Pattern]]:
+    def _layout_spec(self) -> list[re.Pattern] | None:
         """Per-segment regexes inverting the volume layout for this store.
 
         A matched %slug%/%title%/%appid% token becomes a named group so
@@ -281,7 +282,7 @@ class AdoptionScanner:
             dirs = matched
         return len(dirs)
 
-    def _slug_from_parts(self, parts: tuple[str, ...]) -> Optional[dict]:
+    def _slug_from_parts(self, parts: tuple[str, ...]) -> dict | None:
         """Match layout-depth path segments; return captured identity groups."""
         if self._spec is None or len(parts) < len(self._spec):
             return None
@@ -299,8 +300,8 @@ class AdoptionScanner:
     def scan(
         self,
         root: Path,
-        progress_cb: Optional[Callable[[int, int, str], None]] = None,
-        cancel_check: Optional[Callable[[], bool]] = None,
+        progress_cb: Callable[[int, int, str], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> AdoptionReport:
         """Walk root and build a dry-run adoption report.
 
@@ -321,17 +322,17 @@ class AdoptionScanner:
             e.relative_path
             for e in self._manager.get_entries_by_store(self._store)
         }
-        resolved_dirs: dict[tuple[str, ...], Optional[tuple[str, str]]] = {}
+        resolved_dirs: dict[tuple[str, ...], tuple[str, str] | None] = {}
         dirs_seen = 0
 
         # Every unique slug is asked exactly once per scan, misses
         # included. Filename-hint fallbacks share progressive-strip
         # candidates across files, and with network lookup enabled each
         # extra call is a live API request.
-        memo: dict[str, Optional[str]] = {}
+        memo: dict[str, str | None] = {}
         base_resolve = self._resolve
 
-        def cached_resolve(slug: str) -> Optional[str]:
+        def cached_resolve(slug: str) -> str | None:
             if slug not in memo:
                 memo[slug] = base_resolve(slug)
             return memo[slug]
@@ -457,7 +458,7 @@ class AdoptionScanner:
         self,
         dir_parts: tuple[str, ...],
         resolved_dirs: dict,
-    ) -> Optional[tuple[str, str]]:
+    ) -> tuple[str, str] | None:
         """Slug + app id for a game directory, cached per directory."""
         if self._spec is None:
             return None
@@ -465,7 +466,7 @@ class AdoptionScanner:
         if key in resolved_dirs:
             return resolved_dirs[key]
 
-        identity: Optional[tuple[str, str]] = None
+        identity: tuple[str, str] | None = None
         groups = self._slug_from_parts(key)
         if groups:
             if "appid" in groups:

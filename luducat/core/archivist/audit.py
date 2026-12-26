@@ -28,10 +28,11 @@ from __future__ import annotations
 import logging
 import re
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from sqlalchemy import text
@@ -41,11 +42,11 @@ from luducat.core.archivist.build_cache import (
     cache_ttl_days,
     load_builds,
 )
+from luducat.core.archivist.build_number import extract_buildnum
 from luducat.core.archivist.details_cache import (
     DetailsCache,
     details_cache_ttl_days,
 )
-from luducat.core.archivist.build_number import extract_buildnum
 from luducat.core.archivist.types import (
     ArchiveEntry,
     ArchiveRequest,
@@ -80,8 +81,8 @@ class AuditFile:
     name: str
     platform: str            # "" for extras
     language: str            # "" for extras
-    version: Optional[str]
-    size_bytes: Optional[int]
+    version: str | None
+    size_bytes: int | None
     downlink: str
     kind: str                # "installer" | "patch" | "extra"
     reason: str              # e.g. "new version 2.1.0.5 (archived: 2.0.0.3)"
@@ -89,7 +90,7 @@ class AuditFile:
     # Display identity of the archived release this file supersedes,
     # e.g. "2.0.0.3 (11723)"; None when nothing is archived. Defaulted
     # so payloads persisted before this field existed still load.
-    archived_version: Optional[str] = None
+    archived_version: str | None = None
 
 
 @dataclass(slots=True)
@@ -107,8 +108,8 @@ class AuditCandidate:
     # build GOG currently serves (None = unknown/offline). Not part of
     # the persisted payload -- load_results() refills them from
     # store_build_cache.
-    local_build: Optional[int] = None
-    online_build: Optional[int] = None
+    local_build: int | None = None
+    online_build: int | None = None
 
 
 # Extensions reveal the platform of legacy manifest rows that carry no
@@ -164,7 +165,7 @@ def _filename_stem(filename: str) -> str:
     return s
 
 
-def _filename_version(filename: str) -> Optional[str]:
+def _filename_version(filename: str) -> str | None:
     """Version encoded in an installer filename, if recognizable.
 
     Takes the last dotted token so patch names like
@@ -178,7 +179,7 @@ def _filename_version(filename: str) -> Optional[str]:
 _BUILD_NUM_RE = re.compile(r"\((\d+)\)")
 
 
-def _filename_build(filename: str) -> Optional[str]:
+def _filename_build(filename: str) -> str | None:
     """GOG build id encoded in an installer filename: setup_x_1.0_(15215).exe.
 
     The parenthesized number identifies the release precisely; the dotted
@@ -193,7 +194,7 @@ def _filename_build(filename: str) -> Optional[str]:
     return plausible[-1] if plausible else matches[-1]
 
 
-def _clean_store_version(version: Optional[str]) -> Optional[str]:
+def _clean_store_version(version: str | None) -> str | None:
     """Trim GOG's version_name to its leading version token for display.
 
     Repackaged games carry version_name = version[_buildname[_buildid]],
@@ -209,8 +210,8 @@ def _clean_store_version(version: Optional[str]) -> Optional[str]:
     return head if any(c.isdigit() for c in head) else version
 
 
-def file_display_version(version: Optional[str],
-                         filename: Optional[str]) -> str:
+def file_display_version(version: str | None,
+                         filename: str | None) -> str:
     """Human display of a file's release identity: version, build, or both.
 
     "2.1.0.5 (15215)" when both are known, bare build when GOG reports
@@ -231,7 +232,7 @@ def file_display_version(version: Optional[str],
 _DOTTED_VERSION_RE = re.compile(r"\d+(?:\.\d+)+")
 
 
-def version_pseudo_build(version: str) -> Optional[int]:
+def version_pseudo_build(version: str) -> int | None:
     """Dotted version -> synthetic build number by summing the parts.
 
     2.2.0.26 -> 30. Same heuristic as gog-cleanup-archive's
@@ -248,7 +249,7 @@ def version_pseudo_build(version: str) -> Optional[int]:
     return sum(int(part) for part in m.group(0).split("."))
 
 
-def _version_tuple(version: str) -> Optional[tuple[int, ...]]:
+def _version_tuple(version: str) -> tuple[int, ...] | None:
     """Dotted version core as a comparable tuple: "2.6.0.0" -> (2, 6, 0, 0)."""
     if not version:
         return None
@@ -258,7 +259,7 @@ def _version_tuple(version: str) -> Optional[tuple[int, ...]]:
     return tuple(int(part) for part in m.group(0).split("."))
 
 
-def release_display(identity: Optional[str], build_mode: bool) -> str:
+def release_display(identity: str | None, build_mode: bool) -> str:
     """Render a stored release identity for the review dialog.
 
     identity is either a file_display_version output ("2.1.0.5 (15215)")
@@ -280,7 +281,7 @@ def release_display(identity: Optional[str], build_mode: bool) -> str:
     return str(pseudo) if pseudo is not None else identity
 
 
-def _filename_platform(filename: str) -> Optional[str]:
+def _filename_platform(filename: str) -> str | None:
     dot = filename.rfind(".")
     if dot < 0:
         return None
@@ -307,7 +308,7 @@ def _downlink_slug(downlink: str) -> str:
 _TRAILING_DIGITS_RE = re.compile(r"(\d+)$")
 
 
-def _downlink_part(downlink: str) -> Optional[int]:
+def _downlink_part(downlink: str) -> int | None:
     """Sequence number at the end of a downlink's file segment.
 
     GOG numbers a release's files: en1installer0 is the exe,
@@ -344,7 +345,7 @@ def _entry_release_key(entry: ArchiveEntry) -> tuple:
 def _judge_entry(
     entry: ArchiveEntry,
     game_outdated: bool,
-    online_build: Optional[int],
+    online_build: int | None,
 ) -> tuple[bool, str]:
     """Judge a matched manifest entry by build identity, nothing else.
 
@@ -472,11 +473,11 @@ def _match_wanted(
     by_downlink: dict[str, ArchiveEntry],
     by_filename: dict[str, ArchiveEntry],
     installer_entries: list[ArchiveEntry],
-    wanted_part: Optional[int] = None,
+    wanted_part: int | None = None,
     game_outdated: bool = False,
-    local_build: Optional[int] = None,
-    online_build: Optional[int] = None,
-) -> tuple[bool, str, Optional[str]]:
+    local_build: int | None = None,
+    online_build: int | None = None,
+) -> tuple[bool, str, str | None]:
     """Find the manifest match for a wanted item and judge it.
 
     Tiers: stable downlink (provenance-tracked rows), exact filename,
@@ -534,8 +535,8 @@ def _match_wanted(
             continue
         filtered.append(candidate)
 
-    first_miss: Optional[str] = None
-    first_display: Optional[str] = None
+    first_miss: str | None = None
+    first_display: str | None = None
     matched_any = False
     for candidate in filtered:
         if not _stems_match(_filename_stem(candidate.filename), wanted_stem, slug):
@@ -572,10 +573,10 @@ def diff_game(
     preferred_languages: list[str],
     kind: str,
     include_patches: bool = True,
-    wanted: Optional[list[dict[str, Any]]] = None,
-    local_build: Optional[int] = None,
-    online_build: Optional[int] = None,
-) -> Optional[AuditCandidate]:
+    wanted: list[dict[str, Any]] | None = None,
+    local_build: int | None = None,
+    online_build: int | None = None,
+) -> AuditCandidate | None:
     """Diff one game's current offerings against its manifest entries.
 
     The update decision is the build-number compare: the game is
@@ -754,7 +755,7 @@ def build_target(
 # -- Disk reconciliation ------------------------------------------------------
 
 
-def _configured_archive_root(config) -> Optional["Path"]:
+def _configured_archive_root(config) -> Path | None:
     """Archive root for disk checks, or None when there is none to trust.
 
     Only an explicitly configured downloads.archive_path counts -- the
@@ -779,7 +780,7 @@ def _configured_archive_root(config) -> Optional["Path"]:
 
 
 def reconcile_with_disk(
-    entries: list[ArchiveEntry], root: Optional["Path"],
+    entries: list[ArchiveEntry], root: Path | None,
 ) -> list[ArchiveEntry]:
     """Correct one game's manifest rows against the filesystem (ld-f06z).
 
@@ -897,7 +898,7 @@ def local_build_from_manifest(
     return best
 
 
-def primary_installer_downlink(wanted: list[dict[str, Any]]) -> Optional[str]:
+def primary_installer_downlink(wanted: list[dict[str, Any]]) -> str | None:
     """Downlink of the game's primary installer (the exe/sh/pkg).
 
     The first item ranked 0 within its slug/platform/language group --
@@ -943,7 +944,7 @@ class ArchiveAuditor:
     earlier full scan survives the cancellation.
     """
 
-    def __init__(self, engine: "Engine", handler, config) -> None:
+    def __init__(self, engine: Engine, handler, config) -> None:
         if engine is None or handler is None:
             raise ValueError("ArchiveAuditor needs an engine and a handler")
         self._engine = engine
@@ -953,8 +954,8 @@ class ArchiveAuditor:
 
     def scan_updates(
         self,
-        progress_cb: Optional[Callable[[int, int, str], None]] = None,
-        cancel_check: Optional[Callable[[], bool]] = None,
+        progress_cb: Callable[[int, int, str], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
         force_refresh: bool = False,
     ) -> list[AuditCandidate]:
         store = self._handler.store_name
@@ -989,8 +990,8 @@ class ArchiveAuditor:
 
     def scan_missing(
         self,
-        progress_cb: Optional[Callable[[int, int, str], None]] = None,
-        cancel_check: Optional[Callable[[], bool]] = None,
+        progress_cb: Callable[[int, int, str], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
         force_refresh: bool = False,
     ) -> list[AuditCandidate]:
         store = self._handler.store_name
@@ -1043,7 +1044,7 @@ class ArchiveAuditor:
         preferred_os: list[str],
         cache: BuildCache,
         online_mode: bool,
-    ) -> tuple[int, Optional[int]]:
+    ) -> tuple[int, int | None]:
         """(local, online) build for one game, cache-first (ld-d8st).
 
         Local comes from the reconciled manifest, online from resolving
@@ -1070,7 +1071,7 @@ class ArchiveAuditor:
                 online = cache.online_build(app_id, allow_stale=True)
         return local, online
 
-    def _resolve_online_build(self, wanted: list[dict]) -> Optional[int]:
+    def _resolve_online_build(self, wanted: list[dict]) -> int | None:
         """Build id GOG currently serves, from one downlink resolution."""
         refresh = getattr(self._handler, "refresh_download_url", None)
         if refresh is None:
@@ -1097,8 +1098,8 @@ class ArchiveAuditor:
         self,
         kind: str,
         targets: list[tuple[str, str]],
-        progress_cb: Optional[Callable[[int, int, str], None]],
-        cancel_check: Optional[Callable[[], bool]],
+        progress_cb: Callable[[int, int, str], None] | None,
+        cancel_check: Callable[[], bool] | None,
         force_refresh: bool = False,
     ) -> list[AuditCandidate]:
         store = self._handler.store_name
@@ -1108,7 +1109,7 @@ class ArchiveAuditor:
         # Build identities drive the update decision (ld-d8st); the
         # missing scan diffs games without manifest rows, where builds
         # have nothing to say.
-        build_cache: Optional[BuildCache] = None
+        build_cache: BuildCache | None = None
         if kind == "update":
             build_cache = BuildCache(
                 self._engine, store, cache_ttl_days(self._config))
@@ -1149,8 +1150,8 @@ class ArchiveAuditor:
                     self._load_manifest(store, app_id), archive_root)
                 wanted = select_default_files(
                     info, preferred_os, preferred_languages)
-                local_build: Optional[int] = None
-                online_build: Optional[int] = None
+                local_build: int | None = None
+                online_build: int | None = None
                 if build_cache is not None:
                     local_build, online_build = self._game_builds(
                         app_id, wanted, manifest, preferred_os,
@@ -1205,7 +1206,7 @@ class ArchiveAuditor:
 
 
 def _load_manifest_rows(
-    engine: "Engine", store: str, app_id: str,
+    engine: Engine, store: str, app_id: str,
 ) -> list[ArchiveEntry]:
     # Local import: manager pulls in VolumeManager, which the auditor
     # does not need for anything else.
@@ -1222,18 +1223,18 @@ def _load_manifest_rows(
     return [_row_to_entry(r) for r in rows]
 
 
-def prune_stale_results(engine: "Engine", store_name: str, kind: str) -> int:
+def prune_stale_results(engine: Engine, store_name: str, kind: str) -> int:
     """Drop persisted audit files the archive meanwhile satisfies.
 
-    Cheap DB-only recheck (no store traffic) so badge counts follow
-    completed downloads instead of freezing at scan time; the scan
-    itself stays the authority for discovering NEW work. A game whose
-    selected files are all satisfied disappears from the results.
-    Returns the number of candidates that remain.
+    A DB-only recheck, so badge counts follow downloads and adoptions
+    between scans. Returns the number of candidates that remain.
     """
     candidates = load_results(engine, store_name, kind)
     if not candidates:
         return 0
+
+    if kind == "missing":
+        return _prune_missing(engine, store_name, candidates)
 
     kept: list[AuditCandidate] = []
     changed = False
@@ -1252,11 +1253,10 @@ def prune_stale_results(engine: "Engine", store_name: str, kind: str) -> int:
         remaining = []
         for f in candidate.files:
             entry = by_downlink.get(_downlink_path(f.downlink))
-            if entry is not None:
-                satisfied, _reason = _compare({"version": f.version}, entry)
-                if satisfied:
-                    changed = True
-                    continue
+            if entry is not None and _prune_satisfied(
+                    f, entry, candidate.online_build):
+                changed = True
+                continue
             remaining.append(f)
 
         # Retention hangs on the installers alone: once they are all
@@ -1279,6 +1279,45 @@ def prune_stale_results(engine: "Engine", store_name: str, kind: str) -> int:
 
     if changed:
         replace_results(engine, store_name, kind, kept)
+    return len(kept)
+
+
+def _prune_satisfied(
+    f: AuditFile, entry: ArchiveEntry, online_build: int | None,
+) -> bool:
+    """Whether a manifest row with the file's downlink settles it.
+
+    An archived installer whose filename carries the served build or a
+    newer one does, whatever the version strings say (ld-d8st).
+    """
+    if (f.kind == "installer" and online_build
+            and extract_buildnum(entry.filename) >= online_build):
+        return True
+    satisfied, _reason = _compare({"version": f.version}, entry)
+    return satisfied
+
+
+def _prune_missing(
+    engine: Engine, store_name: str, candidates: list[AuditCandidate],
+) -> int:
+    """Drop every missing candidate the manifest now holds an installer for.
+
+    Per game, as scan_missing selects: adopted rows carry no downlink
+    for a per-file match (lud-8gn3).
+    """
+    with engine.connect() as conn:
+        archived = {row[0] for row in conn.execute(
+            text(
+                "SELECT DISTINCT store_app_id FROM archives "
+                "WHERE store_name = :store "
+                "AND archive_type IN ('game_installer', 'game_dlc') "
+                "AND store_app_id IS NOT NULL"
+            ),
+            {"store": store_name},
+        ).fetchall()}
+    kept = [c for c in candidates if c.store_app_id not in archived]
+    if len(kept) != len(candidates):
+        replace_results(engine, store_name, "missing", kept)
     return len(kept)
 
 
@@ -1310,7 +1349,7 @@ def _insert_candidates(conn, candidates: list[AuditCandidate]) -> None:
 
 
 def replace_results(
-    engine: "Engine",
+    engine: Engine,
     store_name: str,
     kind: str,
     candidates: list[AuditCandidate],
@@ -1329,7 +1368,7 @@ def replace_results(
 
 
 def merge_results(
-    engine: "Engine",
+    engine: Engine,
     store_name: str,
     kind: str,
     scanned_app_ids: list[str],
@@ -1356,7 +1395,7 @@ def merge_results(
 
 
 def load_results(
-    engine: "Engine",
+    engine: Engine,
     store_name: str,
     kind: str,
 ) -> list[AuditCandidate]:
@@ -1421,7 +1460,7 @@ def _preferences_fingerprint(
 
 
 def record_scan_preferences(
-    engine: "Engine",
+    engine: Engine,
     store_name: str,
     kind: str,
     preferred_os: list[str],
@@ -1455,10 +1494,10 @@ def record_scan_preferences(
 
 
 def load_scan_preferences(
-    engine: "Engine",
+    engine: Engine,
     store_name: str,
     kind: str,
-) -> Optional[dict]:
+) -> dict | None:
     """Preference fingerprint of the last completed scan, or None."""
     with engine.connect() as conn:
         row = conn.execute(
@@ -1478,7 +1517,7 @@ def load_scan_preferences(
 
 
 def scan_preferences_stale(
-    engine: "Engine",
+    engine: Engine,
     store_name: str,
     kind: str,
     config,

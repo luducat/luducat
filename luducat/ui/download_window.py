@@ -10,12 +10,12 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Optional
 
-from PySide6.QtCore import Qt, QTimer, QRect, Signal
+from PySide6.QtCore import QRect, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QCloseEvent,
     QColor,
+    QCursor,
     QDragEnterEvent,
     QDragLeaveEvent,
     QDropEvent,
@@ -32,23 +32,25 @@ from PySide6.QtWidgets import (
     QListView,
     QMenu,
     QMessageBox,
-    QProgressBar,
     QPushButton,
     QStyle,
     QToolButton,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
 
 from luducat.core.constants import APP_NAME
 from luducat.core.download_manager import get_download_manager
-from luducat.utils.icons import load_tinted_icon
 from luducat.ui.widgets.download_list import (
+    GROUP_ROLE,
     DownloadListModel,
     GameRowDelegate,
-    GROUP_ROLE,
     _format_speed,
 )
+from luducat.utils.icons import load_tinted_icon
+
+from .sync_widget import StripedProgressBar
 
 logger = logging.getLogger(__name__)
 
@@ -232,7 +234,7 @@ class DownloadWindow(QWidget):
 
     settings_requested = Signal(str)
 
-    def __init__(self, config, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, config, parent: QWidget | None = None) -> None:
         super().__init__(parent, Qt.WindowType.Window)
         self._config = config
         self._resolve_worker = None
@@ -370,7 +372,7 @@ class DownloadWindow(QWidget):
 
         # Bar text carries the per-game status; done/total drive the bar
         # itself, so QProgressBar's own % placeholders are never used.
-        self._audit_progress = QProgressBar()
+        self._audit_progress = StripedProgressBar()
         self._audit_progress.setTextVisible(True)
         self._audit_progress.setAlignment(Qt.AlignmentFlag.AlignCenter)
         btn_h = self._btn_check_updates.sizeHint().height()
@@ -419,6 +421,8 @@ class DownloadWindow(QWidget):
 
         # 3. Download list
         self._model = DownloadListModel()
+        self._model.set_details_provider(
+            lambda gid: get_download_manager().get_group_details(gid))
         self._delegate = GameRowDelegate()
         self._list_view = QListView()
         self._list_view.setModel(self._model)
@@ -758,6 +762,7 @@ class DownloadWindow(QWidget):
 
     def _show_audit_review(self, candidates: list, kind: str) -> None:
         from PySide6.QtWidgets import QDialog
+
         from luducat.core.archivist.audit import scan_preferences_stale
         from luducat.ui.dialogs.download_audit_review import (
             DownloadAuditReviewDialog,
@@ -872,6 +877,7 @@ class DownloadWindow(QWidget):
                 selected_gid = group.get("id")
 
         self._model.refresh(groups)
+        self._refresh_hover_tooltip()
 
         if selected_gid:
             for row in range(self._model.rowCount()):
@@ -892,6 +898,27 @@ class DownloadWindow(QWidget):
         if completed != getattr(self, "_completed_seen", 0):
             self._completed_seen = completed
             self._refresh_audit_badge()
+
+    def _refresh_hover_tooltip(self) -> None:
+        """Re-issue an open row tooltip so it follows the queue.
+
+        Qt fixes a tooltip's text when it opens; without this the file
+        count and percentages under the pointer freeze at that moment.
+        """
+        if not QToolTip.isVisible():
+            return
+        viewport = self._list_view.viewport()
+        global_pos = QCursor.pos()
+        local = viewport.mapFromGlobal(global_pos)
+        if not viewport.rect().contains(local):
+            return
+        index = self._list_view.indexAt(local)
+        if not index.isValid():
+            return
+        text = index.data(Qt.ItemDataRole.ToolTipRole)
+        if text:
+            QToolTip.showText(global_pos, text, viewport,
+                              self._list_view.visualRect(index))
 
     # -- URL handling --
 
@@ -983,8 +1010,9 @@ class DownloadWindow(QWidget):
             QMessageBox.warning(self, _("Download Error"), message)
 
     def _show_installer_picker(self, info, handler, group_id=None) -> None:
-        from luducat.ui.dialogs.installer_picker import InstallerPickerDialog
         from PySide6.QtWidgets import QDialog
+
+        from luducat.ui.dialogs.installer_picker import InstallerPickerDialog
 
         dialog = InstallerPickerDialog(info, parent=self, config=self._config)
         if dialog.exec_() != QDialog.DialogCode.Accepted:
@@ -992,8 +1020,8 @@ class DownloadWindow(QWidget):
                 try:
                     dm = get_download_manager()
                     dm.remove_group(group_id)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("Download group %s not removed: %s", group_id, e)
             return
 
         selected = dialog.selected_items()
@@ -1002,8 +1030,8 @@ class DownloadWindow(QWidget):
                 try:
                     dm = get_download_manager()
                     dm.remove_group(group_id)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug("Download group %s not removed: %s", group_id, e)
             return
 
         try:
@@ -1045,7 +1073,7 @@ class DownloadWindow(QWidget):
 
     # -- Selection helpers --
 
-    def _selected_group(self) -> Optional[dict]:
+    def _selected_group(self) -> dict | None:
         idx = self._list_view.currentIndex()
         if not idx.isValid():
             return None
